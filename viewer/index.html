@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>라스토어 상품 뷰어</title>
+<style>
+body{margin:0;background:#f5f6f8;color:#17191b;font:16px system-ui}
+main{max-width:960px;margin:auto;padding:24px}
+header{font-weight:800;border-bottom:4px solid #f36b21;padding:16px 0}
+#stage{background:white;display:grid;place-items:center;height:min(66vh,640px);overflow:auto;margin:16px 0}
+img,model-viewer{width:100%;height:100%;object-fit:contain}
+img{touch-action:pan-y;user-select:none}
+button{padding:10px 16px;border:1px solid #c8c9cb;border-radius:8px;background:white;color:#17191b}
+</style>
+<main>
+<header>라스토어 · 상품 뷰어</header>
+<p id="type" role="status"></p>
+<div id="stage"></div>
+<div id="controls"></div>
+</main>
+<script type="module">
+const manifest = /* MANIFEST */ null;
+const stage = document.querySelector('#stage');
+const controls = document.querySelector('#controls');
+const type = document.querySelector('#type');
+function button(label, action) {
+  const item = document.createElement('button');
+  item.textContent = label;
+  item.onclick = action;
+  controls.append(item);
+}
+if (!manifest) {
+  type.textContent = '상품 결과를 다운로드하고 ZIP 압축을 푼 뒤 뷰어를 여세요.';
+} else if (manifest.model) {
+  type.textContent = '실제 사진측량 3D 모델';
+  const model = document.createElement('model-viewer');
+  model.setAttribute('camera-controls', '');
+  model.alt = '상품 3D 모델';
+  model.src = manifest.model;
+  stage.append(model);
+  button('자동 회전', () => model.toggleAttribute('auto-rotate'));
+  const localModel = document.createElement('input');
+  localModel.type = 'file';
+  localModel.accept = '.glb';
+  localModel.setAttribute('aria-label', '다운로드한 GLB 열기');
+  let objectUrl;
+  localModel.onchange = () => {
+    if (!localModel.files.length) return;
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = URL.createObjectURL(localModel.files[0]);
+    model.src = objectUrl;
+  };
+  controls.append(localModel);
+  import('./model-viewer.min.js')
+    .catch(() => type.textContent = '3D 뷰어 모듈을 불러오지 못했습니다.');
+} else {
+  const rotating = manifest.mode === 'spin24' || manifest.mode === 'spin36';
+  type.textContent = rotating ? `360도 촬영 이미지 · ${manifest.frames.length}장` : '상품 촬영 이미지';
+  const image = new Image();
+  image.draggable = false;
+  stage.append(image);
+  let frame = 0, scale = 1, timer, pointer;
+  function show() {
+    image.src = manifest.frames[frame];
+    image.alt = `촬영 이미지 ${frame + 1} / ${manifest.frames.length}`;
+    image.style.transform = `scale(${scale})`;
+  }
+  function step(delta) {
+    frame = (frame + delta + manifest.frames.length) % manifest.frames.length;
+    show();
+  }
+  button('이전', () => step(-1));
+  button('다음', () => step(1));
+  button('확대', () => { scale = Math.min(4, scale + .25); show(); });
+  button('축소', () => { scale = Math.max(1, scale - .25); show(); });
+  if (rotating) button('자동 회전 시작 / 정지', () => {
+    if (timer) { clearInterval(timer); timer = undefined; }
+    else timer = setInterval(() => step(1), 100);
+  });
+  image.onpointerdown = event => { pointer = event.clientX; image.setPointerCapture(event.pointerId); };
+  image.onpointerup = image.onpointercancel = () => { pointer = undefined; };
+  image.onpointermove = event => {
+    if (pointer !== undefined && Math.abs(event.clientX - pointer) > 14) {
+      step(event.clientX < pointer ? 1 : -1);
+      pointer = event.clientX;
+    }
+  };
+  show();
+}
+</script>
+</html>

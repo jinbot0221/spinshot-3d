@@ -1,0 +1,13 @@
+__pycache__/
+.venv/
+node_modules/
+dist/
+bin/
+obj/
+.gradle/
+build/
+local.properties
+.env
+data/
+server/appsettings.Production.json
+server/appsettings.Development.json
