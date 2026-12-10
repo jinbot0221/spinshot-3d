@@ -1,0 +1,3 @@
+PASS draft: immutable source version 20, 1 JPEG download(s) saved and decoded
+PASS final: immutable source version 40, 14 JPEG download(s) saved and decoded
+PASS trusted HTTPS, bearer authentication, 40 uploads, duplicate retries, original byte preservation

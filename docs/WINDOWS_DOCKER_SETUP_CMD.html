@@ -1,0 +1,28 @@
+<!doctype html><html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>LASTORE SpinShot 3D | Windows Docker + Cloudflare 간편 설치</title><style>
+:root{font-family:"Pretendard","Noto Sans KR","Malgun Gothic",-apple-system,BlinkMacSystemFont,sans-serif;color:#202830;background:#f6f8fa}*{box-sizing:border-box}body{margin:0}.top{background:#1b242b;color:#fff;padding:25px max(20px,calc((100vw - 900px)/2))}.brand{font-size:20px;font-weight:850;letter-spacing:-.6px}.brand b{color:#fd5d00}.top small{color:#c3ced5;display:block;margin-top:8px}main{max-width:940px;margin:28px auto 70px;background:white;border:1px solid #e2e7eb;border-radius:18px;padding:22px 44px 52px;box-shadow:0 10px 34px #13232e0b}h1{font-size:28px;line-height:1.35;margin-top:16px;letter-spacing:-1px}h2{font-size:21px;border-bottom:1px solid #edf0f2;padding-bottom:10px;margin-top:36px;letter-spacing:-.6px}h3{font-size:17px}p,li{font-size:14px;line-height:1.8}ul,ol{padding-left:25px}strong{font-weight:800}a{color:#d44b00;text-underline-offset:3px}code{background:#f2f4f6;border:1px solid #e7eaec;border-radius:5px;padding:2px 5px;font-family:Consolas,monospace;font-size:12px}pre{border-radius:12px;background:#202832;padding:14px 17px;overflow:auto}pre code{color:#f4f7fc;border:0;background:transparent;padding:0;line-height:1.8;font-size:13px}table{border-collapse:collapse;width:100%;font-size:13px;display:block;overflow-x:auto}th{background:#f5f7f8}th,td{border-bottom:1px solid #e8ecee;text-align:left;padding:11px 13px;line-height:1.5}blockquote{border-left:4px solid #fd5d00;padding:1px 15px;margin:16px 0;background:#fff6f0;color:#76431b}.topnote{font-size:12px;margin-top:12px;color:#aab9c3}.print{position:fixed;right:20px;bottom:20px;border:1px solid #d7dce0;padding:12px 18px;border-radius:11px;background:#fff;box-shadow:0 8px 22px #0002;cursor:pointer;font-weight:700;color:#1e282f}@media(max-width:750px){.top{padding:20px}.brand{font-size:18px}main{margin:0;border:0;border-radius:0;padding:16px 21px 40px}h1{font-size:24px}h2{font-size:19px}.print{position:static;margin:8px 21px 18px}}@media print{body{background:#fff}main{border:0;box-shadow:none;margin:0;max-width:none}.top{background:#fff;color:#000;border-bottom:1px solid #ccc}.print{display:none}pre{white-space:pre-wrap;overflow-wrap:anywhere}pre code{color:#000}}
+</style></head><body><header class="top"><div class="brand">LASTORE <b>SpinShot 3D</b></div><small>Windows Docker + Cloudflare Quick Tunnel · 직원 Android 외부 접속</small><small class="topnote">설정 문서는 오프라인에서도 열 수 있습니다. 새 주소는 서버 실행 후 생성됩니다.</small></header><main><h1>Windows CMD로 Docker 서버·외부 URL 실행하기</h1>
+<p><strong>Docker Desktop을 이미 설치하셨다면, CMD를 사용할 필요 없이 <code>START_ALL_QUICK.bat</code>를 더블클릭하는 것을 추천합니다.</strong> 기존 Tailscale 서버 연결 방식 대신 Cloudflare Quick Tunnel을 사용합니다. 아래는 문제 해결/수동 실행용입니다.</p>
+<h2>CMD 수동 실행 명령</h2>
+<p>압축을 <code>C:\LASTORE\SpinShot3D</code>에 푼 뒤:</p>
+<pre><code class="language-cmd">cd /d C:\LASTORE\SpinShot3D
+START_ALL_QUICK.bat
+</code></pre>
+<p>이후 별도로 외부 HTTPS 주소만 확인:</p>
+<pre><code class="language-cmd">SHOW_QUICK_URL.bat
+</code></pre>
+<p>또는:</p>
+<pre><code class="language-cmd">cd /d C:\LASTORE\SpinShot3D\server
+docker compose --env-file .env -f compose.yaml -f compose.quick-tunnel.yaml ps
+docker compose --env-file .env -f compose.yaml -f compose.quick-tunnel.yaml logs --no-color --tail 50 cloudflared
+curl.exe http://127.0.0.1:8006/health
+</code></pre>
+<p><code>server\.env</code>는 처음 실행할 때 자동으로 생성되며, API 토큰은 <code>SHOW_TOKEN_LOCAL.bat</code>로 관리자만 확인합니다. <strong><code>docker compose -f compose.yaml</code>만 실행하면 외부 Tunnel이 시작되지 않습니다.</strong></p>
+<h2>흔한 문제</h2>
+<ul>
+<li><code>docker version</code>에 <code>Server</code>가 나타나지 않으면 Docker Desktop의 Engine Running 상태를 확인합니다.</li>
+<li><code>[ERROR] No such file</code> 오류가 나면 압축 해제 위치와 <code>server</code> 폴더 구조를 다시 확인하세요.</li>
+<li>임시 URL이 바뀌면 직원 APK 설정에서 URL을 갱신합니다.</li>
+<li>외부 연결을 중단하려면 최상단 <code>STOP_QUICK.bat</code> 또는 서버 전체 종료 <code>STOP_SERVER.bat</code>를 사용합니다.</li>
+</ul>
+<p><strong>자세한 단계/안전 주의/사진 전송 시험:</strong> <a href="QUICK_TUNNEL_SETUP_WINDOWS.md">QUICK_TUNNEL_SETUP_WINDOWS.md</a></p>
+</main><button class="print" onclick="window.print()">인쇄 / PDF 저장</button></body></html>

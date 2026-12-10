@@ -1,0 +1,39 @@
+# LASTORE SpinShot3D v1.3 — Windows Docker Desktop + Linux 컨테이너 전용
+# 외부 포트 8006은 Windows 자신의 루프백(127.0.0.1)에만 공개합니다.
+# 임시 외부 테스트는 compose.quick-tunnel.yaml의 Cloudflare URL을 사용합니다.
+# 실제 운영 시 보안 및 고정 도메인 구성을 별도로 준비하세요.
+services:
+  api:
+    build: .
+    image: lastore-spinshot3d:1.3
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8006:8000"
+    environment:
+      SPINSHOT_API_TOKEN: ${SPINSHOT_API_TOKEN:?Please set a strong token in .env}
+      SPINSHOT_DATA_DIR: /data
+      SPINSHOT_MIN_DRAFT_PHOTOS: ${SPINSHOT_MIN_DRAFT_PHOTOS:-20}
+      SPINSHOT_MIN_FINAL_PHOTOS: ${SPINSHOT_MIN_FINAL_PHOTOS:-40}
+    volumes:
+      - ./runtime:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  worker:
+    build: .
+    image: lastore-spinshot3d:1.3
+    restart: unless-stopped
+    command: ["python", "-m", "spinshot.processor"]
+    environment:
+      SPINSHOT_API_TOKEN: ${SPINSHOT_API_TOKEN:?Please set a strong token in .env}
+      SPINSHOT_DATA_DIR: /data
+      SPINSHOT_MIN_DRAFT_PHOTOS: ${SPINSHOT_MIN_DRAFT_PHOTOS:-20}
+      SPINSHOT_MIN_FINAL_PHOTOS: ${SPINSHOT_MIN_FINAL_PHOTOS:-40}
+      # 빈 값이면 사진/JPG만 생성하며 절대 가짜 3D 성공을 표시하지 않습니다.
+      SPINSHOT_RECON_COMMAND: ${SPINSHOT_RECON_COMMAND:-}
+    volumes:
+      - ./runtime:/data
+      # 승인한 외부 3D 복원 플러그인 스크립트를 연결할 때에만 사용
+      - ./reconstruction:/opt/reconstruction:ro

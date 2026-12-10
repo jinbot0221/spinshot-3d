@@ -1,0 +1,17 @@
+# 1) 초경량 Linux Python 컨테이너 (Windows Docker Desktop의 WSL2 엔진에서 실행)
+FROM python:3.12-slim
+
+# 2) 불필요한 .pyc 생성과 표준 출력 버퍼링 비활성화
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+
+# 3) 서버 라이브러리 설치. 네트워크 연결은 첫 Docker 빌드에만 필요
+COPY requirements.txt /app/requirements.txt
+RUN python -m pip install --no-cache-dir -r requirements.txt
+
+# 4) 서버 소스만 컨테이너에 복사 (촬영/DB 데이터는 /data 볼륨에 별도 보관)
+COPY spinshot /app/spinshot
+
+# 5) API/워커 기본 실행은 compose.yaml에서 각각 분리해 설정
+EXPOSE 8000
+CMD ["python", "-m", "uvicorn", "spinshot.main:factory", "--factory", "--host", "0.0.0.0", "--port", "8000"]

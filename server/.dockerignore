@@ -1,0 +1,7 @@
+runtime/
+.env
+*.sqlite3
+__pycache__/
+.pytest_cache/
+tests/
+reconstruction/

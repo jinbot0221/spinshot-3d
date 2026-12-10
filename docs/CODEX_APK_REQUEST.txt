@@ -1,0 +1,19 @@
+AGENTS.md와 README.md, docs/ANDROID_BUILD_APK.md를 읽어 주세요. 이 프로젝트는 LASTORE SpinShot 3D v1.3 Android 앱 + Windows Docker 서버입니다. Windows 서버는 별도이므로 Android APK 빌드는 서버 실행 없이 진행할 수 있습니다.
+
+목표: 제가 Android 휴대폰에 직접 설치해서 테스트할 수 있는 실제 디버그 APK 1개를 만들어 주세요.
+
+1. Android SDK/JDK/Gradle 환경과 프로젝트 의존성 호환성을 실제로 확인해 주세요. 필요한 개발도구 설치·다운로드는 가능한 환경에서 진행하되 승인 필요 시 요청해 주세요.
+2. android 폴더에서 gradlew.bat :app:assembleDebug (Linux/macOS면 ./gradlew :app:assembleDebug)를 실행하고, 모든 컴파일 오류를 해결해 주세요. 빌드 실패를 성공이라고 보고하지 마세요.
+3. A01~A06 화면이 앱에서 열리는지, CameraX 권한/촬영·Room 저장·서버 HTTPS 주소 및 API 토큰 입력·재시도·파일 저장 로직을 점검해 주세요. 실행하지 못한 단말 테스트는 별도로 표시해 주세요.
+4. 빌드가 성공하면 APK를 deliverables/LASTORE_SpinShot3D_v1.3-debug.apk로 복사하고 패키지명·버전·APK 디버그 서명·SHA-256을 확인해 주세요. 실제 APK 파일을 다운로드 가능한 결과물로 제공해 주세요.
+5. 수정 소스 전체 ZIP과 실제 빌드 로그/테스트 결과를 함께 제공해 주세요.
+6. 3D 복원 엔진이 아직 연결되지 않았으므로 GLB/GIF 완성을 가짜로 표시하지 마세요. 우선 사진 촬영·서버 통신·JPG 결과를 시험할 수 있게 해 주세요. 실제 3D 복원은 별도 단계로 구분해 주세요.
+7. Windows 서버 배포, 카페24 수정, Git 커밋·푸시, 외부 공개는 제 별도 승인 없이 진행하지 마세요.
+
+
+외부 연결 추가 검수 (2026-12-10):
+- 앱 서버 설정의 `https://xxxx.trycloudflare.com` URL 입력, 변경 및 연결/인증 검사를 실제 Android 휴대폰에서 확인해 주세요.
+- Windows 서버는 Docker + Cloudflare Quick Tunnel 컨테이너를 사용하며, 직원 휴대폰에는 Tailscale/VPN 설치가 없어야 합니다.
+- cloudflared는 docker 내부의 `api:8000`에만 연결합니다. Quick Tunnel 주소가 재시작 때 바뀔 경우 APK에서 재설정할 수 있는지 검증해 주세요.
+- 외부에서 실제 사진(민감 데이터)을 보내기 전, 직원별 인증·접근 철회·rate limit 등의 보안을 추가로 검수하세요.
+- `--allowed-mail`은 현재 Android 비대화형 API에 사용하지 마세요.

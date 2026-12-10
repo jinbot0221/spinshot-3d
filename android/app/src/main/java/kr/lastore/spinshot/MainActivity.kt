@@ -1,0 +1,436 @@
+package kr.lastore.spinshot
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.view.CameraController
+import androidx.camera.view.LifecycleCameraController
+import androidx.camera.view.PreviewView
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
+import java.io.File
+
+private val Orange = Color(0xFFF26413)
+private val Dark = Color(0xFF181A1D)
+private val Grey = Color(0xFFF8F8F8)
+private val Pale = Color(0xFFFFF0E6)
+
+/** 시안의 A01~A06 화면 흐름을 실제 동작하는 화면으로 변환하는 Android 진입점. */
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = lightColorScheme(primary = Orange, background = Grey,
+                surface = Color.White, onPrimary = Color.White)) {
+                SpinApp()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SpinApp(vm: SpinViewModel = viewModel()) {
+    val page by vm.page.collectAsStateWithLifecycle()
+    val currentTaskId by vm.selectedTaskId.collectAsStateWithLifecycle()
+    val tasks by vm.tasks.collectAsStateWithLifecycle()
+    val photos by vm.photos.collectAsStateWithLifecycle()
+    val runs by vm.runs.collectAsStateWithLifecycle()
+    val busy by vm.loading.collectAsStateWithLifecycle()
+    val notice by vm.message.collectAsStateWithLifecycle()
+    val glb by vm.glbFile.collectAsStateWithLifecycle()
+    val task = tasks.firstOrNull { it.id == currentTaskId }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(notice) {
+        if (notice.isNotBlank()) snackbar.showSnackbar(notice, withDismissAction = true)
+    }
+    // 실제 작업 처리 결과는 서버에 저장되고 초안 촬영 중에도 10초마다 조회합니다.
+    LaunchedEffect(page, currentTaskId) {
+        if (currentTaskId.isNotBlank() && page in setOf("A03", "A03_DRAFT", "A04", "A05", "A06")) {
+            while (true) { vm.refreshRuns(); delay(10_000) }
+        }
+    }
+    BackHandler(enabled = page != "A01") { vm.back() }
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = { Column {
+                    Text("LASTORE  SpinShot 3D", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(if (page == "A01") "상품 3D 촬영 · 직원용 v1.3" else task?.objectId ?: "촬영 작업",
+                        fontSize = 11.sp, color = Color.Gray)
+                } },
+                navigationIcon = { if (page != "A01") TextButton(onClick = vm::back) { Text("〈 목록") } },
+                actions = {
+                    if (page != "SETTINGS") TextButton(onClick = { vm.show("SETTINGS") }) { Text("설정") }
+                }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
+            )
+        }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding).background(Grey)) {
+            when (page) {
+                "A01" -> HomeScreen(tasks, onNew = { vm.show("A02") }, onOpen = vm::openTask)
+                "A02" -> CreateScreen(vm::createTask)
+                "A03" -> if (task == null) CenterMessage("작업을 선택해 주세요") else CaptureScreen(vm, task, photos)
+                "A03_DRAFT" -> if (task == null) CenterMessage("작업을 선택해 주세요") else DraftScreen(vm, task, runs)
+                "A04" -> if (task == null) CenterMessage("작업을 선택해 주세요") else ProcessingScreen(vm, task, runs)
+                "A05" -> if (task == null) CenterMessage("작업을 선택해 주세요") else ResultScreen(vm, runs)
+                "A05_MODEL" -> ModelScreen(glb, vm)
+                "A06" -> SaveScreen(vm, runs)
+                "SETTINGS" -> SettingsScreen(vm)
+                else -> CenterMessage("화면을 찾지 못했습니다")
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
+        }
+    }
+}
+
+@Composable
+private fun CenterMessage(label: String) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(label) } }
+
+@Composable
+private fun ScreenTitle(step: String, title: String, hint: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(step, color = Orange, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Text(title, fontWeight = FontWeight.Black, fontSize = 25.sp, color = Dark, lineHeight = 31.sp)
+        Text(hint, color = Color.Gray, fontSize = 12.sp, lineHeight = 18.sp)
+    }
+}
+
+@Composable
+private fun OrangeButton(text: String, enabled: Boolean = true, click: () -> Unit) {
+    Button(onClick = click, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+        shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Orange)) {
+        Text(text, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun SoftCard(content: @Composable ColumnScope.() -> Unit) {
+    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White)) {
+        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+@Composable
+private fun HomeScreen(tasks: List<TaskEntity>, onNew: () -> Unit, onOpen: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(20.dp))
+        ScreenTitle("A01 · 작업 목록", "내 상품 촬영 작업", "같은 모델이라도 흠집·구성품이 다른 실물은 각각 등록하세요.")
+        Spacer(Modifier.height(18.dp))
+        OrangeButton("＋ 새 상품 촬영", click = onNew)
+        Spacer(Modifier.height(14.dp))
+        if (tasks.isEmpty()) {
+            SoftCard {
+                Text("아직 촬영한 상품이 없습니다", fontWeight = FontWeight.Bold)
+                Text("새 상품 촬영을 누르면 서버가 없어도 기기에 작업이 저장됩니다.", color = Color.Gray)
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(tasks, key = { it.id }) { task ->
+                    Card(modifier = Modifier.fillMaxWidth().clickable { onOpen(task.id) },
+                        colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(50.dp).background(Pale, RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                                Text("▣", fontSize = 23.sp, color = Orange)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(task.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${task.objectId} · ${task.sku.ifBlank { "SKU 미지정" }}", color = Color.Gray, fontSize = 11.sp)
+                                if (task.pendingRunKind.isNotBlank()) Text("전송 대기 · ${task.pendingRunKind}", fontSize = 11.sp, color = Orange)
+                                if (task.lastError.isNotBlank()) Text(task.lastError, fontSize = 10.sp, color = Color.Red, maxLines = 2)
+                            }
+                            Text("열기 ›", color = Orange)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateScreen(create: (String, String, String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var objectId by remember { mutableStateOf("") }
+    var sku by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ScreenTitle("A02 · 새 상품 작업", "촬영할 실물을 등록해요", "상품명과 실물 ID는 필수이며, SKU는 선택사항입니다.")
+        OutlinedTextField(name, { name=it }, label={ Text("상품명 *") }, modifier=Modifier.fillMaxWidth(), singleLine=true)
+        OutlinedTextField(objectId, { objectId=it }, label={ Text("실물 ID * (예: LK025)") }, modifier=Modifier.fillMaxWidth(), singleLine=true)
+        OutlinedTextField(sku, { sku=it }, label={ Text("라스토어 SKU (선택)") }, modifier=Modifier.fillMaxWidth(), singleLine=true)
+        if (error.isNotBlank()) Text(error, color=Color.Red)
+        SoftCard { Text("촬영 안내", fontWeight=FontWeight.Bold)
+            Text("상품을 고정하고 휴대폰으로 주위를 돌며 기본 높이 약 20장, 전체 40~60장을 촬영합니다.", fontSize=13.sp)
+        }
+        OrangeButton("촬영 시작", click={
+            error = Rules.taskError(name.trim(),objectId.trim()) ?: ""
+            if (error.isBlank()) create(name,objectId,sku)
+        })
+    }
+}
+
+private val kinds = listOf("base" to "기본 높이", "upper" to "위쪽 사선", "front" to "정면", "left" to "왼쪽",
+    "right" to "오른쪽", "back" to "후면", "top" to "윗면", "damage" to "흠집", "parts" to "구성품", "main" to "대표")
+
+@Composable
+private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<PhotoEntity>) {
+    var kind by remember(task.id) { mutableStateOf("base") }
+    val context = LocalContext.current
+    var permission by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
+    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permission = it }
+    val selectPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) vm.addGalleryPhoto(task.id, uri, kind)
+    }
+    val controller = remember(context) { LifecycleCameraController(context).apply { setEnabledUseCases(CameraController.IMAGE_CAPTURE) } }
+    val lifecycle = LocalLifecycleOwner.current
+    DisposableEffect(permission, lifecycle) {
+        if (permission) {
+            runCatching { controller.bindToLifecycle(lifecycle) }
+                .onFailure { vm.message("카메라 시작 실패: ${it.message}") }
+        }
+        onDispose { controller.unbind() }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        ScreenTitle("A03 · 안내 촬영", "상품을 돌면서 촬영해요", "상품은 고정하고 휴대폰을 이동하세요 · 최근 사진 ${photos.size}장")
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected=true, onClick={ vm.show("A03") }, label={Text("찍은 사진 (${photos.size})")})
+            FilterChip(selected=false, onClick={vm.show("A03_DRAFT")}, label={Text("3D 초안")})
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            kinds.forEach { (code,label) ->
+                FilterChip(selected=kind==code, onClick={kind=code}, label={Text(label, fontSize=11.sp)})
+            }
+        }
+        if (permission) {
+            Box(Modifier.fillMaxWidth().height(330.dp).background(Dark, RoundedCornerShape(14.dp))) {
+                AndroidView(factory={ PreviewView(it).apply { this.controller=controller; scaleType=PreviewView.ScaleType.FILL_CENTER } },
+                    modifier=Modifier.fillMaxSize())
+                Text("${photos.size} / 60장 · ${kinds.firstOrNull{it.first==kind}?.second}",
+                    color=Color.White, fontSize=12.sp, modifier=Modifier.align(Alignment.TopEnd)
+                        .padding(12.dp).background(Color.Black.copy(alpha=.65f), RoundedCornerShape(8.dp)).padding(8.dp))
+                Button(onClick={
+                    val shotKind = kind
+                    val f=PhotoUtils.createPhotoFile(context,task.id)
+                    val opts=ImageCapture.OutputFileOptions.Builder(f).build()
+                    controller.takePicture(opts, ContextCompat.getMainExecutor(context), object: ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(output: ImageCapture.OutputFileResults) { vm.addCameraPhoto(task.id, f, shotKind) }
+                        override fun onError(exception: ImageCaptureException) { vm.message("촬영 실패: ${exception.message}") }
+                    })
+                }, colors=ButtonDefaults.buttonColors(containerColor=Orange),
+                    modifier=Modifier.align(Alignment.BottomCenter).padding(12.dp).size(74.dp),
+                    shape=RoundedCornerShape(40.dp)) { Text("◎",fontSize=23.sp) }
+            }
+        } else {
+            SoftCard {
+                Text("카메라 권한이 필요합니다", fontWeight=FontWeight.Bold)
+                Text("권한이 거부되어도 파일에서 사진 가져오기는 가능합니다.", color=Color.Gray)
+                OrangeButton("카메라 권한 요청", click={ requestPermission.launch(Manifest.permission.CAMERA) })
+            }
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick={selectPhoto.launch("image/*")}, modifier=Modifier.weight(1f)) { Text("사진 가져오기") }
+            OutlinedButton(onClick=vm::retakeLast, enabled=photos.isNotEmpty(), modifier=Modifier.weight(1f)) { Text("최근 컷 제외") }
+        }
+        LinearProgressIndicator(progress={ (photos.size / 60f).coerceIn(0f,1f) }, modifier=Modifier.fillMaxWidth(), color=Orange)
+        Text("기본 높이 한 바퀴(약 20장) 후 초안 생성 · 최종은 40~60장 촬영 권장", fontSize=11.sp, color=Color.Gray)
+        if (photos.isNotEmpty()) {
+            Text("최근 촬영 사진", fontWeight=FontWeight.Bold)
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                photos.take(7).forEach { photo -> Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                    PhotoThumb(photo.path)
+                    Text(photo.kind, fontSize=10.sp, color=Color.Gray)
+                } }
+            }
+        }
+        OrangeButton("3D 초안 만들기", enabled=Rules.canDraft(photos.size), click={ vm.request("draft") })
+        OutlinedButton(onClick={vm.show("A04")}, modifier=Modifier.fillMaxWidth()) { Text("최종 생성 화면으로") }
+    }
+}
+
+@Composable
+private fun PhotoThumb(path: String) {
+    val bitmap = remember(path) { PhotoUtils.thumbnail(path) }
+    if (bitmap != null) Image(bitmap.asImageBitmap(), contentDescription="실물 촬영 원본 썸네일",
+        contentScale=ContentScale.Crop,
+        modifier=Modifier.size(78.dp).border(1.dp,Color.LightGray, RoundedCornerShape(8.dp)))
+    else Box(Modifier.size(78.dp).background(Color.LightGray),contentAlignment=Alignment.Center) { Text("사진") }
+}
+
+@Composable
+private fun DraftScreen(vm: SpinViewModel, task: TaskEntity, runs: List<RunInfo>) {
+    val draft = runs.firstOrNull { it.kind=="draft" }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        ScreenTitle("A03 · 촬영 중 초안", "촬영 도중 3D를 확인해요", "초안 생성 중에도 다른 화면에서 추가 촬영할 수 있습니다.")
+        SoftCard {
+            Text(draft?.let { Rules.displayStatus(it.status) } ?: "초안 처리 대기", fontWeight=FontWeight.Bold)
+            Text("서버 반영 사진 버전: ${draft?.sourceVersion ?: "-"}", fontSize=12.sp, color=Color.Gray)
+            if (draft?.error?.isNotBlank() == true) Text(draft.error, color=Color(0xFFB15A1B), fontSize=12.sp)
+            if (draft?.status == "partial") Text("사진 미리보기만 생성됐습니다. 실제 3D 초안으로 오해하지 마세요.", fontSize=12.sp)
+            if (draft != null) draft.artifacts.filter { it.endsWith(".glb") }.forEach { name ->
+                OrangeButton("실제 3D 초안 회전 · 확대", click={vm.previewModel(draft,name)})
+            }
+            if (draft == null) Text("서버 설정과 인터넷 연결을 확인해 주세요.", color=Color.Gray)
+        }
+        OrangeButton("촬영 계속", click={vm.show("A03")})
+        OutlinedButton(onClick=vm::refreshRuns, modifier=Modifier.fillMaxWidth()) { Text("초안 상태 새로고침") }
+        OutlinedButton(onClick={vm.show("A04")}, modifier=Modifier.fillMaxWidth()) { Text("최종 생성으로 이동") }
+    }
+}
+
+@Composable
+private fun ProcessingScreen(vm: SpinViewModel, task: TaskEntity, runs: List<RunInfo>) {
+    val final = runs.firstOrNull { it.kind == "final" }
+    val shotCount by produceState(initialValue=0, task.id, vm) {
+        value = SpinDatabase.get(vm.getApplication<Application>()).dao().countPhotos(task.id)
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        ScreenTitle("A04 · 최종 생성", "3D 모델과 파일을 만들어요", "실제 Docker 서버가 복원 작업을 처리하고 결과를 기록합니다.")
+        SoftCard {
+            Text("서버 전송 / 복원 단계",fontWeight=FontWeight.Bold)
+            Text("로컬 촬영 $shotCount 장 · 서버 현재 버전 ${final?.sourceVersion ?: task.remoteVersion}")
+            Text(final?.let { Rules.displayStatus(it.status) } ?: "최종 요청 전", color=Orange)
+            if (final?.error?.isNotBlank() == true) Text(final.error,color=Color(0xFFB15A1B),fontSize=12.sp)
+            Text("3D 복원 엔진이 서버에 없다면 JPG만 저장되며 부분 완료라고 표시됩니다.",fontSize=12.sp, color=Color.Gray)
+        }
+        OrangeButton("최종 3D 생성 요청",enabled=Rules.canFinal(shotCount),click={vm.request("final")})
+        if (shotCount < Rules.FINAL_SUGGESTION) Text("최종 생성은 ${Rules.FINAL_SUGGESTION}장 이상 촬영한 뒤 활성화됩니다.",color=Color.Gray,fontSize=12.sp)
+        OutlinedButton(onClick=vm::refreshRuns, modifier=Modifier.fillMaxWidth()) { Text("처리 상태 새로고침") }
+        OutlinedButton(onClick={vm.show("A05")}, modifier=Modifier.fillMaxWidth()) { Text("결과 검수") }
+        OutlinedButton(onClick={vm.show("A03")}, modifier=Modifier.fillMaxWidth()) { Text("촬영으로 돌아가기") }
+    }
+}
+
+@Composable
+private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>) {
+    val final = runs.firstOrNull { it.kind == "final" && it.status in setOf("ready","partial") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
+        ScreenTitle("A05 · 결과 검수", "실제 상품과 비교해요", "완성된 파일만 표시합니다. 실물 흠집 사진과 반드시 비교해 주세요.")
+        if (final == null) {
+            SoftCard { Text("최종 결과가 아직 없습니다")
+                Text("생성 요청 후 서버 처리가 끝나면 이곳에서 GLB/GIF/JPG를 열 수 있습니다.",fontSize=12.sp)
+            }
+            OrangeButton("생성 상태 확인",click={vm.show("A04")})
+        } else {
+            SoftCard {
+                Text(Rules.displayStatus(final.status),fontWeight=FontWeight.Bold,color=Orange)
+                if (final.error.isNotBlank()) Text(final.error,color=Color(0xFFB15A1B),fontSize=12.sp)
+                Text("촬영 집합 버전 ${final.sourceVersion}",fontSize=12.sp,color=Color.Gray)
+                final.artifacts.forEach { name ->
+                    val isModel=name.endsWith(".glb")
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Text(name, modifier=Modifier.weight(1f),fontSize=12.sp)
+                        TextButton(onClick={ if (isModel) vm.previewModel(final,name) else vm.saveArtifact(final,name) }) {
+                            Text(if(isModel) "3D 보기" else "파일 저장")
+                        }
+                    }
+                }
+            }
+            if (final.artifacts.none { it.endsWith(".glb") })
+                Text("실제 3D 모델이 생성되지 않았습니다. 상품 사진 JPG만 활용할 수 있습니다.",fontSize=12.sp,color=Color.Red)
+            OrangeButton("GLB · GIF · JPG 선택 저장",click={vm.show("A06")})
+        }
+    }
+}
+
+@Composable
+private fun ModelScreen(path: String?, vm: SpinViewModel) {
+    Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        ScreenTitle("A05 · 실제 GLB", "3D 모델 회전 · 확대", "드래그=회전 / 두 손가락=확대. 원본 사진과 색·형태·흠집을 비교하세요.")
+        if (path == null) CenterMessage("다운로드된 GLB가 없습니다")
+        else {
+            val result = remember(path) { runCatching { GlbReader.load(File(path)) } }
+            if (result.isSuccess) {
+                AndroidView(factory={ GlbSurface(it,result.getOrThrow()) }, modifier=Modifier.fillMaxWidth().height(390.dp))
+                Text("기본 GLB 메시·텍스처 뷰어: 일부 고급 PBR·애니메이션·외부 텍스처는 미지원",fontSize=11.sp,color=Color.Gray)
+            } else Text("GLB 미리보기 실패: ${result.exceptionOrNull()?.message}",color=Color.Red)
+        }
+        OrangeButton("결과 목록으로",click={vm.show("A05")})
+    }
+}
+
+@Composable
+private fun SaveScreen(vm: SpinViewModel, runs: List<RunInfo>) {
+    val final = runs.firstOrNull { it.kind == "final" && it.status in setOf("ready","partial") }
+    val chosen = remember(final?.id) { mutableStateListOf<String>().apply { addAll(final?.artifacts ?: emptyList()) } }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
+        ScreenTitle("A06 · 파일 저장", "필요한 파일을 저장해요", "카페24에는 JPG·GIF를 운영자가 직접 등록합니다.")
+        if (final == null) SoftCard { Text("저장 가능한 최종 결과가 없습니다") }
+        else {
+            SoftCard {
+                final.artifacts.forEach { name ->
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Checkbox(checked=name in chosen,onCheckedChange={ if(it)chosen.add(name) else chosen.remove(name) })
+                        Text(name,modifier=Modifier.weight(1f),fontSize=12.sp)
+                    }
+                }
+                Text("저장 위치: 다운로드/SpinShot3D",fontSize=11.sp,color=Color.Gray)
+                Text("JPG·GIF: 500×500px · 각 1MB 이하 목표 / GLB는 별도 용량 검증",fontSize=11.sp,color=Color.Gray)
+            }
+            OrangeButton("선택 파일 저장 (${chosen.size})",enabled=chosen.isNotEmpty(),click={
+                chosen.toList().forEach { vm.saveArtifact(final,it) }
+            })
+        }
+        OutlinedButton(onClick={vm.show("A05")},modifier=Modifier.fillMaxWidth()) { Text("결과 검수로 돌아가기") }
+    }
+}
+
+@Composable
+private fun SettingsScreen(vm: SpinViewModel) {
+    var address by remember { mutableStateOf(vm.settingUrl()) }
+    var token by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        ScreenTitle("서버 연결", "Windows Docker 연결", "Cloudflare Quick Tunnel의 HTTPS 주소를 입력하세요. 직원 휴대폰에는 VPN 앱이 필요 없습니다.")
+        OutlinedTextField(address,{address=it},label={Text("HTTPS 서버 주소")},placeholder={Text("https://random-words.trycloudflare.com")},modifier=Modifier.fillMaxWidth())
+        OutlinedTextField(token,{token=it},label={Text("API 토큰 (${if(vm.hasSavedToken())"기존 값 보존" else "미설정"})")},
+            visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+        SoftCard { Text("보안 안내",fontWeight=FontWeight.Bold)
+            Text("Quick Tunnel은 임시 공개 주소로 재시작 시 바뀝니다. SHOW_QUICK_URL.bat에서 새 주소를 확인하고 다시 입력하세요. 서버 .env의 API 토큰은 Android Keystore로 보호합니다. 테스트 데이터만 사용하세요.",fontSize=12.sp)
+            Text("에뮬레이터 Debug 빌드만 10.0.2.2 HTTP 테스트를 지원합니다.",fontSize=11.sp,color=Color.Gray)
+        }
+        OrangeButton("서버 설정 저장",click={vm.saveSettings(address,token)})
+        OutlinedButton(onClick=vm::testConnection,modifier=Modifier.fillMaxWidth()) { Text("서버 연결/인증 테스트") }
+        OutlinedButton(onClick=vm::sync,modifier=Modifier.fillMaxWidth()) { Text("대기 사진 수동 동기화") }
+    }
+}

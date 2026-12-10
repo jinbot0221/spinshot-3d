@@ -1,0 +1,5 @@
+# 테스트 환경에서만 설치; API 실행 컨테이너에는 포함되지 않습니다.
+-r requirements.txt
+pytest>=8.0,<10
+httpx>=0.27,<1
+PyYAML>=6.0,<7

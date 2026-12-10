@@ -1,0 +1,16 @@
+# Quick Tunnel TEST OVERRIDE for Docker Compose.
+# Use with compose.yaml: both files are in the same server/ directory.
+# No exposed port, no DNS purchase, no Windows router port-forwarding.
+# WARNING: anyone knowing random trycloudflare.com URL can connect to this API.
+# Android MUST still authenticate by Bearer API token; test-only setup.
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    # The URL changes every time the tunnel container is recreated/restarted.
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "--url", "http://api:8000"]
+    # Only start tunnel after FastAPI /health works inside Docker.
+    depends_on:
+      api:
+        condition: service_healthy
+    # No ports: service can access api:8000 via the Compose private network.
