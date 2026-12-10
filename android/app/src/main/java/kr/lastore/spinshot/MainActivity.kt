@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
@@ -14,6 +15,8 @@ import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,7 +25,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -33,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,7 +53,9 @@ import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private val Orange = Color(0xFFF26413)
@@ -74,6 +84,7 @@ private fun SpinApp(vm: SpinViewModel = viewModel()) {
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val photos by vm.photos.collectAsStateWithLifecycle()
     val runs by vm.runs.collectAsStateWithLifecycle()
+    val awaitingRun by vm.awaitingRun.collectAsStateWithLifecycle()
     val busy by vm.loading.collectAsStateWithLifecycle()
     val notice by vm.message.collectAsStateWithLifecycle()
     val glb by vm.glbFile.collectAsStateWithLifecycle()
@@ -82,23 +93,31 @@ private fun SpinApp(vm: SpinViewModel = viewModel()) {
     LaunchedEffect(notice) {
         if (notice.isNotBlank()) snackbar.showSnackbar(notice, withDismissAction = true)
     }
-    // 실제 작업 처리 결과는 서버에 저장되고 초안 촬영 중에도 10초마다 조회합니다.
+    // 생성 화면에서는 서버의 대기·처리 상태를 계속 갱신합니다.
     LaunchedEffect(page, currentTaskId) {
         if (currentTaskId.isNotBlank() && page in setOf("A03", "A03_DRAFT", "A04", "A05", "A06")) {
-            while (true) { vm.refreshRuns(); delay(10_000) }
+            while (true) {
+                vm.refreshRuns()
+                delay(if (page == "A03") 10_000 else 4_000)
+            }
         }
     }
-    BackHandler(enabled = page != "A01") { vm.back() }
+    BackHandler(enabled = page != "A01") {
+        if (page == "A03_PHOTOS") vm.show("A03") else vm.back()
+    }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = { Column {
                     Text("LASTORE  SpinShot 3D", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text(if (page == "A01") "상품 3D 촬영 · 직원용 v1.3.1" else task?.objectId ?: "촬영 작업",
+                    Text(if (page == "A01") "상품 3D 촬영 · 직원용 v1.3.2" else task?.objectId ?: "촬영 작업",
                         fontSize = 11.sp, color = Color.Gray)
                 } },
-                navigationIcon = { if (page != "A01") TextButton(onClick = vm::back) { Text("〈 목록") } },
+                navigationIcon = {
+                    if (page == "A03_PHOTOS") TextButton(onClick = { vm.show("A03") }) { Text("〈 촬영") }
+                    else if (page != "A01") TextButton(onClick = vm::back) { Text("〈 목록") }
+                },
                 actions = {
                     if (page != "SETTINGS") TextButton(onClick = { vm.show("SETTINGS") }) { Text("설정") }
                 }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
@@ -107,12 +126,16 @@ private fun SpinApp(vm: SpinViewModel = viewModel()) {
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).background(Grey)) {
             when (page) {
-                "A01" -> HomeScreen(tasks, onNew = { vm.show("A02") }, onOpen = vm::openTask)
+                "A01" -> HomeScreen(tasks, onNew = { vm.show("A02") }, onOpen = vm::openTask, onDelete = vm::deleteTask)
                 "A02" -> CreateScreen(vm::createTask)
                 "A03" -> if (task == null) CenterMessage("작업을 선택해 주세요") else CaptureScreen(vm, task, photos)
-                "A03_DRAFT" -> if (task == null) CenterMessage("작업을 선택해 주세요") else DraftScreen(vm, task, runs)
-                "A04" -> if (task == null) CenterMessage("작업을 선택해 주세요") else ProcessingScreen(vm, task, runs)
-                "A05" -> if (task == null) CenterMessage("작업을 선택해 주세요") else ResultScreen(vm, runs)
+                "A03_PHOTOS" -> if (task == null) CenterMessage("작업을 선택해 주세요") else CapturePhotosScreen(vm, task, photos)
+                "A03_DRAFT" -> if (task == null) CenterMessage("작업을 선택해 주세요")
+                    else DraftScreen(vm, generationDisplay("draft", task, runs, awaitingRun))
+                "A04" -> if (task == null) CenterMessage("작업을 선택해 주세요")
+                    else ProcessingScreen(vm, task, generationDisplay("final", task, runs, awaitingRun))
+                "A05" -> if (task == null) CenterMessage("작업을 선택해 주세요")
+                    else ResultScreen(vm, runs, generationDisplay("final", task, runs, awaitingRun).notice)
                 "A05_MODEL" -> ModelScreen(glb, vm)
                 "A06" -> SaveScreen(vm, runs)
                 "SETTINGS" -> SettingsScreen(vm)
@@ -152,7 +175,21 @@ private fun SoftCard(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun HomeScreen(tasks: List<TaskEntity>, onNew: () -> Unit, onOpen: (String) -> Unit) {
+private fun HomeScreen(tasks: List<TaskEntity>, onNew: () -> Unit, onOpen: (String) -> Unit, onDelete: (String) -> Unit) {
+    var confirmDelete by remember { mutableStateOf<TaskEntity?>(null) }
+    confirmDelete?.let { task ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("상품 작업을 삭제할까요?") },
+            text = { Text("${task.name} (${task.objectId})의 등록, 앱과 서버의 촬영 원본 및 생성 결과를 영구 삭제합니다. 다운로드 폴더에 저장한 파일은 보관됩니다.") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = null; onDelete(task.id) }) {
+                    Text("상품 삭제", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("취소") } },
+        )
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(20.dp))
         ScreenTitle("A01 · 작업 목록", "내 상품 촬영 작업", "같은 모델이라도 흠집·구성품이 다른 실물은 각각 등록하세요.")
@@ -167,7 +204,7 @@ private fun HomeScreen(tasks: List<TaskEntity>, onNew: () -> Unit, onOpen: (Stri
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(tasks, key = { it.id }) { task ->
-                    Card(modifier = Modifier.fillMaxWidth().clickable { onOpen(task.id) },
+                    Card(modifier = Modifier.fillMaxWidth().clickable(enabled = !task.pendingDelete) { onOpen(task.id) },
                         colors = CardDefaults.cardColors(containerColor = Color.White)) {
                         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(50.dp).background(Pale, RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
@@ -177,10 +214,18 @@ private fun HomeScreen(tasks: List<TaskEntity>, onNew: () -> Unit, onOpen: (Stri
                             Column(Modifier.weight(1f)) {
                                 Text(task.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${task.objectId} · ${task.sku.ifBlank { "SKU 미지정" }}", color = Color.Gray, fontSize = 11.sp)
-                                if (task.pendingRunKind.isNotBlank()) Text("전송 대기 · ${task.pendingRunKind}", fontSize = 11.sp, color = Orange)
+                                if (task.pendingDelete) Text("상품 삭제 대기 중", fontSize = 11.sp, color = Orange)
+                                else if (task.pendingRunKind.isNotBlank()) Text("3D 생성 요청 전송 중", fontSize = 11.sp, color = Orange)
                                 if (task.lastError.isNotBlank()) Text(task.lastError, fontSize = 10.sp, color = Color.Red, maxLines = 2)
                             }
-                            Text("열기 ›", color = Orange)
+                            if (!task.pendingDelete) {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("열기 ›", color = Orange)
+                                    TextButton(onClick = { confirmDelete = task }) {
+                                        Text("상품 삭제", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -221,15 +266,24 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
     var continuousMode by remember(task.id) { mutableStateOf(false) }
     var continuousRunning by remember(task.id) { mutableStateOf(false) }
     var inFlight by remember(task.id) { mutableStateOf(false) }
+    var showWhite by remember(task.id) { mutableStateOf(true) }
     val context = LocalContext.current
     var permission by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permission = it }
     val selectPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) vm.addGalleryPhoto(task.id, uri, kind)
     }
-    val controller = remember(context) { LifecycleCameraController(context).apply { setEnabledUseCases(CameraController.IMAGE_CAPTURE) } }
+    val controller = remember(context) {
+        LifecycleCameraController(context).apply {
+            setEnabledUseCases(CameraController.IMAGE_CAPTURE)
+            imageAnalysisResolutionSelector = ResolutionSelector.Builder().setResolutionStrategy(
+                ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+            ).build()
+        }
+    }
     val preview = remember(controller) {
         PreviewView(context).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             this.controller = controller
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
@@ -237,9 +291,11 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
     val lifecycle = LocalLifecycleOwner.current
     val lifecycleState by lifecycle.lifecycle.currentStateFlow.collectAsState()
     var streaming by remember(preview) { mutableStateOf(false) }
+    var hasStreamed by remember(preview, permission) { mutableStateOf(false) }
     DisposableEffect(permission, lifecycle, controller) {
         val observer = Observer<PreviewView.StreamState> { state ->
             streaming = state == PreviewView.StreamState.STREAMING
+            if (streaming) hasStreamed = true
         }
         if (permission) {
             preview.previewStreamState.observe(lifecycle, observer)
@@ -252,6 +308,8 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
         }
     }
     val cameraReady = permission && streaming && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val whitePreview = liveWhitePreview(controller, permission && showWhite && hasStreamed &&
+        lifecycleState.isAtLeast(Lifecycle.State.RESUMED))
     fun captureFailure(error: Throwable) {
         inFlight = false
         continuousRunning = false
@@ -302,7 +360,8 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
         verticalArrangement = Arrangement.spacedBy(11.dp)) {
         ScreenTitle("A03 · 안내 촬영", "상품을 돌면서 촬영해요", "상품은 고정하고 휴대폰을 이동하세요 · 최근 사진 ${photos.size}장")
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected=true, onClick={ vm.show("A03") }, label={Text("찍은 사진 (${photos.size})")})
+            FilterChip(selected = false, enabled = !captureInProgress,
+                onClick = { vm.show("A03_PHOTOS") }, label = { Text("사진 관리 (${photos.size})") })
             FilterChip(selected=false, onClick={vm.show("A03_DRAFT")}, label={Text("3D 초안")})
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -320,9 +379,15 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
             }
         }
         if (permission) {
+            FilterChip(selected = showWhite, enabled = !captureInProgress, onClick = { showWhite = !showWhite },
+                label = { Text("흰 배경 미리보기") })
             Box(Modifier.fillMaxWidth().height(330.dp).background(Dark, RoundedCornerShape(14.dp))) {
                 AndroidView(factory={ preview },
                     modifier=Modifier.fillMaxSize())
+                whitePreview.frame?.let { frame ->
+                    Image(frame.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize())
+                }
                 Text("${photos.size} / 60장 · ${kinds.firstOrNull{it.first==kind}?.second}",
                     color=Color.White, fontSize=12.sp, modifier=Modifier.align(Alignment.TopEnd)
                         .padding(12.dp).background(Color.Black.copy(alpha=.65f), RoundedCornerShape(8.dp)).padding(8.dp))
@@ -338,6 +403,10 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
                         else -> "사진 촬영"
                     })
                 }
+            }
+            if (showWhite && cameraReady && whitePreview.frame == null) {
+                Text(if (whitePreview.unavailable) "이 기기에서 흰 배경 미리보기를 사용할 수 없습니다."
+                    else "상품 하나를 화면 가운데에 두면 흰 배경으로 표시합니다.", color = Color.Gray, fontSize = 12.sp)
             }
         } else {
             SoftCard {
@@ -369,28 +438,109 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
 }
 
 @Composable
-private fun PhotoThumb(path: String) {
-    val bitmap = remember(path) { PhotoUtils.thumbnail(path) }
-    if (bitmap != null) Image(bitmap.asImageBitmap(), contentDescription="실물 촬영 원본 썸네일",
+private fun PhotoThumb(path: String, modifier: Modifier = Modifier.size(78.dp)) {
+    val bitmap by produceState<android.graphics.Bitmap?>(null, path) {
+        value = withContext(Dispatchers.IO) { PhotoUtils.thumbnail(path) }
+    }
+    val image = bitmap
+    if (image != null) Image(image.asImageBitmap(), contentDescription="실물 촬영 원본 썸네일",
         contentScale=ContentScale.Crop,
-        modifier=Modifier.size(78.dp).border(1.dp,Color.LightGray, RoundedCornerShape(8.dp)))
-    else Box(Modifier.size(78.dp).background(Color.LightGray),contentAlignment=Alignment.Center) { Text("사진") }
+        modifier=modifier.border(1.dp,Color.LightGray, RoundedCornerShape(8.dp)))
+    else Box(modifier.background(Color.LightGray),contentAlignment=Alignment.Center) { Text("사진") }
 }
 
 @Composable
-private fun DraftScreen(vm: SpinViewModel, task: TaskEntity, runs: List<RunInfo>) {
-    val draft = runs.firstOrNull { it.kind=="draft" }
+private fun CapturePhotosScreen(vm: SpinViewModel, task: TaskEntity, photos: List<PhotoEntity>) {
+    var selectedIds by remember(task.id) { mutableStateOf(emptySet<String>()) }
+    var confirmDelete by remember(task.id) { mutableStateOf<List<String>?>(null) }
+    val selected = photos.filter { it.id in selectedIds }
+    val canDelete = task.pendingRunId.isBlank() && !task.pendingDelete
+    confirmDelete?.let { ids ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("촬영 사진 ${ids.size}장을 삭제할까요?") },
+            text = { Text("선택한 사진을 기기와 다음 생성 요청에서 삭제합니다. 이전 생성에 사용된 서버 원본은 보관합니다.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = null
+                    selectedIds = emptySet()
+                    vm.deleteCapturePhotos(task.id, ids)
+                }, enabled = canDelete) { Text("사진 삭제", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("취소") } },
+        )
+    }
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ScreenTitle("A03 · 사진 관리", "촬영 사진 ${photos.size}장", "삭제할 사진을 선택하세요.")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("${selected.size}장 선택", modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
+            TextButton(onClick = {
+                selectedIds = if (selected.size == photos.size) emptySet() else photos.map { it.id }.toSet()
+            }, enabled = photos.isNotEmpty()) { Text(if (selected.size == photos.size) "선택 해제" else "전체 선택") }
+        }
+        if (photos.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth()) { CenterMessage("촬영한 사진이 없습니다") }
+        else LazyVerticalGrid(columns = GridCells.Adaptive(100.dp), modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            gridItems(photos, key = { it.id }) { photo ->
+                val checked = photo.id in selectedIds
+                Card(Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = {
+                    selectedIds = if (it) selectedIds + photo.id else selectedIds - photo.id
+                })) {
+                    PhotoThumb(photo.path, Modifier.fillMaxWidth().aspectRatio(1f))
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                        Text(kinds.firstOrNull { it.first == photo.kind }?.second ?: photo.kind, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+        if (!canDelete) Text("3D 생성 요청이 서버에 접수되면 사진을 삭제할 수 있습니다.", fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { confirmDelete = selected.map { it.id } },
+                enabled = selected.isNotEmpty() && canDelete, modifier = Modifier.weight(1f)) { Text("선택 삭제") }
+            OutlinedButton(onClick = { confirmDelete = photos.map { it.id } },
+                enabled = photos.isNotEmpty() && canDelete, modifier = Modifier.weight(1f)) { Text("전체 삭제") }
+        }
+        OutlinedButton(onClick = { vm.show("A03") }, modifier = Modifier.fillMaxWidth()) { Text("촬영으로 돌아가기") }
+    }
+}
+
+private data class GenerationDisplay(val run: RunInfo?, val notice: String?)
+
+private fun generationDisplay(
+    kind: String, task: TaskEntity, runs: List<RunInfo>, awaiting: GenerationRequest?,
+): GenerationDisplay {
+    val expectedId = task.pendingRunId.takeIf { task.pendingRunKind == kind && it.isNotBlank() }
+        ?: awaiting?.takeIf { it.taskId == task.id && it.kind == kind }?.runId
+    val matchingRuns = runs.filter { it.kind == kind }
+    val current = if (expectedId != null) matchingRuns.firstOrNull { it.id == expectedId }
+        else matchingRuns.firstOrNull { it.status == "processing" }
+            ?: matchingRuns.firstOrNull { it.status == "queued" }
+            ?: matchingRuns.firstOrNull()
+    return GenerationDisplay(current, Rules.generationNotice(current?.status, expectedId != null && current == null))
+}
+
+@Composable
+private fun GenerationNotice(notice: String) {
+    Text(notice, color = Orange, fontWeight = FontWeight.Bold)
+    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Orange)
+}
+
+@Composable
+private fun DraftScreen(vm: SpinViewModel, generation: GenerationDisplay) {
+    val draft = generation.run
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement=Arrangement.spacedBy(14.dp)) {
         ScreenTitle("A03 · 촬영 중 초안", "촬영 도중 3D를 확인해요", "초안 생성 중에도 다른 화면에서 추가 촬영할 수 있습니다.")
         SoftCard {
-            Text(draft?.let { Rules.displayStatus(it.status) } ?: "초안 처리 대기", fontWeight=FontWeight.Bold)
+            if (generation.notice != null) GenerationNotice(generation.notice)
+            else Text(draft?.let { Rules.displayStatus(it.status) } ?: "초안 요청 전", fontWeight = FontWeight.Bold)
             Text("서버 반영 사진 버전: ${draft?.sourceVersion ?: "-"}", fontSize=12.sp, color=Color.Gray)
             if (draft?.error?.isNotBlank() == true) Text(draft.error, color=Color(0xFFB15A1B), fontSize=12.sp)
             if (draft?.status == "partial") Text("사진 미리보기만 생성됐습니다. 실제 3D 초안으로 오해하지 마세요.", fontSize=12.sp)
             if (draft != null) draft.artifacts.filter { it.endsWith(".glb") }.forEach { name ->
                 OrangeButton("실제 3D 초안 회전 · 확대", click={vm.previewModel(draft,name)})
             }
-            if (draft == null) Text("서버 설정과 인터넷 연결을 확인해 주세요.", color=Color.Gray)
         }
         OrangeButton("촬영 계속", click={vm.show("A03")})
         OutlinedButton(onClick=vm::refreshRuns, modifier=Modifier.fillMaxWidth()) { Text("초안 상태 새로고침") }
@@ -399,8 +549,8 @@ private fun DraftScreen(vm: SpinViewModel, task: TaskEntity, runs: List<RunInfo>
 }
 
 @Composable
-private fun ProcessingScreen(vm: SpinViewModel, task: TaskEntity, runs: List<RunInfo>) {
-    val final = runs.firstOrNull { it.kind == "final" }
+private fun ProcessingScreen(vm: SpinViewModel, task: TaskEntity, generation: GenerationDisplay) {
+    val final = generation.run
     val shotCount by produceState(initialValue=0, task.id, vm) {
         value = SpinDatabase.get(vm.getApplication<Application>()).dao().countPhotos(task.id)
     }
@@ -409,11 +559,16 @@ private fun ProcessingScreen(vm: SpinViewModel, task: TaskEntity, runs: List<Run
         SoftCard {
             Text("서버 전송 / 복원 단계",fontWeight=FontWeight.Bold)
             Text("로컬 촬영 $shotCount 장 · 서버 현재 버전 ${final?.sourceVersion ?: task.remoteVersion}")
-            Text(final?.let { Rules.displayStatus(it.status) } ?: "최종 요청 전", color=Orange)
+            if (generation.notice != null) GenerationNotice(generation.notice)
+            else Text(final?.let { Rules.displayStatus(it.status) } ?: "최종 요청 전", color = Orange)
             if (final?.error?.isNotBlank() == true) Text(final.error,color=Color(0xFFB15A1B),fontSize=12.sp)
+            if (task.pendingRunKind == "final" && task.lastError.isNotBlank()) {
+                Text(task.lastError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+            }
             Text("복원 중 오류가 나도 생성된 JPG와 모델은 결과에서 저장할 수 있습니다.",fontSize=12.sp, color=Color.Gray)
         }
-        OrangeButton("최종 3D 생성 요청",enabled=Rules.canFinal(shotCount),click={vm.request("final")})
+        OrangeButton("최종 3D 생성 요청", enabled = Rules.canFinal(shotCount) &&
+            generation.notice == null && task.pendingRunId.isBlank(), click = { vm.request("final") })
         if (shotCount < Rules.FINAL_SUGGESTION) Text("최종 생성은 ${Rules.FINAL_SUGGESTION}장 이상 촬영한 뒤 활성화됩니다.",color=Color.Gray,fontSize=12.sp)
         OutlinedButton(onClick=vm::refreshRuns, modifier=Modifier.fillMaxWidth()) { Text("처리 상태 새로고침") }
         OutlinedButton(onClick={vm.show("A05")}, modifier=Modifier.fillMaxWidth()) { Text("결과 검수") }
@@ -422,7 +577,7 @@ private fun ProcessingScreen(vm: SpinViewModel, task: TaskEntity, runs: List<Run
 }
 
 @Composable
-private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>) {
+private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>, generationNotice: String?) {
     val selectedId by vm.selectedRunId.collectAsStateWithLifecycle()
     val deletingId by vm.deletingRunId.collectAsStateWithLifecycle()
     val choices = runs.filter { it.kind == "final" && it.status in setOf("ready", "partial", "deleting") }
@@ -439,9 +594,13 @@ private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>) {
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
         ScreenTitle("A05 · 결과 검수", "실제 상품과 비교해요", "완성된 파일만 표시합니다. 실물 흠집 사진과 반드시 비교해 주세요.")
+        if (generationNotice != null) SoftCard { GenerationNotice(generationNotice) }
         if (final == null) {
-            SoftCard { Text("최종 결과가 아직 없습니다")
-                Text("생성 요청 후 서버 처리가 끝나면 이곳에서 GLB/GIF/JPG를 열 수 있습니다.",fontSize=12.sp)
+            if (generationNotice == null) {
+                SoftCard {
+                    Text("최종 결과가 아직 없습니다")
+                    Text("생성 요청 후 서버 처리가 끝나면 이곳에서 GLB/GIF/JPG를 열 수 있습니다.", fontSize = 12.sp)
+                }
             }
             OrangeButton("생성 상태 확인",click={vm.show("A04")})
         } else {
@@ -456,6 +615,7 @@ private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>) {
             val deleteInProgress = deletingId == final.id
             val canOpenFiles = final.status != "deleting" && !deleteInProgress
             SoftCard {
+                if (generationNotice != null) Text("이전 결과", fontSize = 12.sp, color = Color.Gray)
                 Text(if (deleteInProgress) "삭제 중" else Rules.displayStatus(final.status),
                     fontWeight=FontWeight.Bold,color=Orange)
                 if (final.error.isNotBlank()) Text(final.error,color=Color(0xFFB15A1B),fontSize=12.sp)

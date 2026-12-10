@@ -7,7 +7,7 @@ services:
     build:
       context: .
       target: api
-    image: lastore-spinshot3d:1.3.1
+    image: lastore-spinshot3d:1.3.2
     restart: unless-stopped
     ports:
       - "127.0.0.1:8006:8000"
@@ -27,7 +27,7 @@ services:
     build:
       context: .
       target: worker
-    image: lastore-spinshot3d-worker:1.3.1
+    image: lastore-spinshot3d-worker:1.3.2
     restart: unless-stopped
     command: ["python", "-m", "spinshot.processor"]
     environment:

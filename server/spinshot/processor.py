@@ -17,6 +17,7 @@ import tempfile
 import time
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageOps
+from .background import white_background
 from .config import Settings, from_env
 from .db import connect, init_db
 
@@ -24,11 +25,13 @@ PHOTO_LABELS = ["main", "front", "left", "right", "back", "top"]
 TURNTABLE_SCRIPT = Path("/opt/spinshot/render_turntable.py")
 
 
-def jpg_square(source: Path, destination: Path, size: int = 500, max_bytes: int = 1_000_000):
-    """원본 비율 유지 + 흰 여백. 용량 제한은 JPEG 품질을 점진적으로 낮춥니다."""
+def jpg_square(source: Path, destination: Path, size: int = 500, max_bytes: int = 1_000_000, *, isolate=True):
+    """원본 비율을 유지한 결과 JPG를 만들고 상품 사진에 흰 배경을 적용합니다."""
     with Image.open(source) as img:
         img = ImageOps.exif_transpose(img).convert("RGB")
         img.thumbnail((size, size), Image.Resampling.LANCZOS)
+        if isolate:
+            img = white_background(img)
         canvas = Image.new("RGB", (size, size), (255, 255, 255))
         canvas.paste(img, ((size - img.width)//2, (size - img.height)//2))
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -47,7 +50,7 @@ def prepare_jpgs(items: list[dict], root: Path, output: Path, object_id: str, is
     if is_draft:
         # 실제 3D가 없는 경우 미리보기는 원본 사진임을 파일명으로 드러냅니다.
         name = "photo_preview.jpg"
-        jpg_square(root / items[0]["relative_path"], output / name)
+        jpg_square(root / items[0]["relative_path"], output / name, isolate=items[0]["kind"] not in {"damage", "parts"})
         return [name]
     ordered = list(items)
     for i, tag in enumerate(PHOTO_LABELS):
@@ -64,7 +67,7 @@ def prepare_jpgs(items: list[dict], root: Path, output: Path, object_id: str, is
     for tag in ("damage", "parts"):
         for index, item in enumerate((x for x in ordered if x["kind"] == tag), start=1):
             name = f"{object_id}_{tag}_{index:02d}.jpg"
-            jpg_square(root / item["relative_path"], output / name)
+            jpg_square(root / item["relative_path"], output / name, isolate=False)
             generated.append(name)
     return generated
 

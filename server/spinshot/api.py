@@ -49,7 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_db(settings.data_dir)
         yield
 
-    app = FastAPI(title="LASTORE SpinShot 3D Private API", version="1.3.1", lifespan=lifespan,
+    app = FastAPI(title="LASTORE SpinShot 3D Private API", version="1.3.2", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
 
     def require_staff(authorization: str = Header(default="")):
@@ -68,6 +68,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def create_task(body: TaskCreate):
         task_id = str(body.id)
         with connect(settings.data_dir) as c:
+            if c.execute("SELECT 1 FROM deleted_tasks WHERE id=?", (task_id,)).fetchone():
+                raise HTTPException(410, "이미 삭제된 상품 작업입니다")
             existing = c.execute("SELECT * FROM tasks WHERE id=? OR object_id=?", (
                 task_id, body.object_id.strip())).fetchone()
             if existing:
@@ -92,6 +94,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(404, "작업을 찾을 수 없습니다")
             photos = c.execute("SELECT id,kind,sha256,size,created_at FROM photos WHERE task_id=? AND deleted=0 ORDER BY created_at,id", (str(task_id),)).fetchall()
             return {**dict(task), "photos": [dict(p) for p in photos]}
+
+    @app.delete("/v1/tasks/{task_id}", dependencies=[Depends(require_staff)])
+    def delete_task(task_id: UUID):
+        tid = str(task_id)
+        with connect(settings.data_dir) as c:
+            if c.execute("SELECT 1 FROM runs WHERE task_id=? AND status='processing'", (tid,)).fetchone():
+                raise HTTPException(409, "3D 생성 중입니다. 생성 완료 후 상품을 삭제할 수 있습니다")
+            # Retain only the UUID so a delayed upload or registration retry cannot recreate the job.
+            c.execute("INSERT OR IGNORE INTO deleted_tasks(id) VALUES (?)", (tid,))
+            c.execute("DELETE FROM runs WHERE task_id=?", (tid,))
+            c.execute("DELETE FROM photos WHERE task_id=?", (tid,))
+            c.execute("DELETE FROM photo_exclusions WHERE task_id=?", (tid,))
+            c.execute("DELETE FROM tasks WHERE id=?", (tid,))
+
+        # Keep the tombstone if the filesystem step fails. A repeated DELETE can finish cleanup.
+        directory = settings.data_dir / "tasks" / tid
+        with connect(settings.data_dir):
+            try:
+                if directory.exists():
+                    shutil.rmtree(directory)
+            except OSError as exc:
+                raise HTTPException(503, "상품 파일을 삭제하지 못했습니다. 다시 시도해 주세요") from exc
+        return {"id": tid, "status": "deleted"}
 
     @app.post("/v1/tasks/{task_id}/photos", dependencies=[Depends(require_staff)])
     async def upload_photo(task_id: UUID, photo_id: UUID = Form(...), kind: str = Form(...),
@@ -124,6 +149,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             task = c.execute("SELECT 1 FROM tasks WHERE id=?", (task_s,)).fetchone()
             if not task:
                 raise HTTPException(404, "상품 작업이 없습니다")
+            if c.execute("SELECT 1 FROM photo_exclusions WHERE task_id=? AND photo_id=?", (task_s, photo_s)).fetchone():
+                raise HTTPException(410, "촬영 목록에서 제외된 사진입니다")
             previous = c.execute("SELECT * FROM photos WHERE id=?", (photo_s,)).fetchone()
             if previous:
                 if previous["task_id"] != task_s or previous["sha256"] != digest or previous["kind"] != kind or previous["deleted"]:
@@ -143,15 +170,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.delete("/v1/tasks/{task_id}/photos/{photo_id}", dependencies=[Depends(require_staff)])
     def remove_photo(task_id: UUID, photo_id: UUID):
-        """재촬영 후 이전 컷을 조사 집합에서 제외. 과거 run의 원본은 보존."""
+        """촬영 목록에서 제외하되 생성 작업에 참조된 원본은 보존합니다."""
+        tid, pid = str(task_id), str(photo_id)
         with connect(settings.data_dir) as c:
-            row = c.execute("SELECT * FROM photos WHERE task_id=? AND id=?", (str(task_id), str(photo_id))).fetchone()
+            row = c.execute("SELECT deleted,relative_path FROM photos WHERE task_id=? AND id=?", (tid, pid)).fetchone()
             if not row:
-                raise HTTPException(404, "해당 사진이 없습니다")
-            if not row["deleted"]:
-                c.execute("UPDATE photos SET deleted=1 WHERE id=?", (str(photo_id),))
-                c.execute("UPDATE tasks SET version=version+1 WHERE id=?", (str(task_id),))
-            return {"id": str(photo_id), "status": "excluded"}
+                if not c.execute("SELECT 1 FROM tasks WHERE id=?", (tid,)).fetchone():
+                    raise HTTPException(404, "상품 작업이 없습니다")
+                # A delayed multipart retry might arrive after the user removed the shot.
+                c.execute("INSERT OR IGNORE INTO photo_exclusions(task_id,photo_id) VALUES (?,?)", (tid, pid))
+            elif not row["deleted"]:
+                c.execute("UPDATE photos SET deleted=1 WHERE id=?", (pid,))
+                c.execute("UPDATE tasks SET version=version+1 WHERE id=?", (tid,))
+        if row:
+            # The photo is already excluded from new snapshots. Retry file cleanup on a failed DELETE.
+            with connect(settings.data_dir) as c:
+                referenced = c.execute("""SELECT 1 FROM runs, json_each(runs.photo_snapshot) AS shot
+                    WHERE runs.task_id=? AND runs.status!='deleted' AND json_extract(shot.value,'$.id')=?
+                    LIMIT 1""", (tid, pid)).fetchone()
+                if not referenced:
+                    try:
+                        (settings.data_dir / row["relative_path"]).unlink(missing_ok=True)
+                    except OSError as exc:
+                        raise HTTPException(503, "사진 파일을 삭제하지 못했습니다. 다시 시도해 주세요") from exc
+        return {"id": pid, "status": "excluded"}
 
     @app.post("/v1/tasks/{task_id}/runs", dependencies=[Depends(require_staff)])
     def request_run(task_id: UUID, body: RunCreate):

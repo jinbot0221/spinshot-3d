@@ -1,6 +1,6 @@
-# SpinShot 3D v1.3.1 — Android Studio에서 APK 생성 (Windows CMD)
+# SpinShot 3D v1.3.2 — Android Studio에서 APK 생성 (Windows CMD)
 
-> v1.3.1 Debug APK는 Cloud Linux의 JDK 21에서 빌드했습니다. 서명 정보와 실기기 테스트 범위는 [테스트 보고서](TEST_REPORT.md)에 있습니다.
+> v1.3.2 Debug APK는 Cloud Linux의 JDK 21에서 빌드했습니다. [서명 정보와 실기기 검증 범위](TEST_REPORT.md)
 
 ## 1. 서버와 앱은 별도입니다
 
@@ -29,7 +29,7 @@ gradlew.bat :app:assembleDebug
 C:\LASTORE\SpinShot3D\android\app\build\outputs\apk\debug\app-debug.apk
 ```
 
-이 파일의 이름을 `LASTORE_SpinShot3D_v1.3.1-debug.apk`로 바꿔도 됩니다. **빌드 완료 전에는 이름만 APK로 만든 파일을 설치할 수 없습니다.**
+배포 APK 파일명은 `LASTORE_SpinShot3D_v1.3.2-debug.apk`입니다.
 
 ## 3. Android 휴대폰 실기기 테스트
 
@@ -60,7 +60,7 @@ gradlew.bat :app:assembleDebug --stacktrace
 
 - 패키지에 `.github/workflows/android-debug-apk.yml` 예시를 포함합니다.
 - GitHub에 사용자가 승인한 저장소를 만든 후 코드를 넣고 Actions를 활성화하면 SDK/Gradle이 마련된 클라우드 환경에서 APK 빌드가 가능합니다.
-- GitHub Actions의 `artifact`에서 APK를 내려받을 수 있으나 **현재 프로젝트가 GitHub에 업로드·커밋되거나 Actions가 실행된 적은 없습니다.**
+- 공개 저장소의 릴리스에서 배포 APK와 서버 업데이트 ZIP을 받을 수 있습니다. [SpinShot 3D v1.3.2 릴리스](https://github.com/jinbot0221/spinshot-3d/releases/tag/v1.3.2-quick-tunnel)
 - `.env`, API 토큰, 상품 사진 등 내부 데이터를 GitHub 공개 저장소에 넣지 마세요.
 
 ## 6. 최신 Android 빌드 버전
@@ -68,6 +68,6 @@ gradlew.bat :app:assembleDebug --stacktrace
 - Android Gradle Plugin: `9.5.0`; Gradle: `9.6.0`; Android compileSdk `37.1`.
 - Kotlin Compose Compiler Plugin: `2.4.21`; Compose BOM `2026.12.00`.
 - CameraX 1.7.0, Room 2.8.5, WorkManager 2.12.0.
-- 디버그용 `applicationId`: `kr.lastore.spinshot.debug`, 버전 `1.3.1-debug`.
+- 디버그 `applicationId`는 `kr.lastore.spinshot.debug`이고 버전은 `1.3.2-debug`(versionCode 15)입니다.
 
 공식 참고: https://developer.android.com/build/releases/about-agp

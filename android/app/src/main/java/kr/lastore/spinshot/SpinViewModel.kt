@@ -20,6 +20,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
+data class GenerationRequest(val taskId: String, val kind: String, val runId: String)
+
 /** A01~A06 화면을 관장하는 ViewModel. UI에서 DB·네트워크를 직접 호출하지 않습니다. */
 class SpinViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = SpinDatabase.get(app).dao()
@@ -29,6 +31,7 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
     val tasks = dao.observeTasks().stateIn(viewModelScope, SharingStarted.WhileSubscribed(3000), emptyList())
     val photos = MutableStateFlow<List<PhotoEntity>>(emptyList())
     val runs = MutableStateFlow<List<RunInfo>>(emptyList())
+    val awaitingRun = MutableStateFlow<GenerationRequest?>(null)
     val selectedRunId = MutableStateFlow("")
     val deletingRunId = MutableStateFlow<String?>(null)
     val selectedTaskId = MutableStateFlow("")
@@ -37,7 +40,14 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
     val loading = MutableStateFlow(false)
     val glbFile = MutableStateFlow<String?>(null)
     private var observer: Job? = null
+    private var runRefresh: Job? = null
     private var runsRevision = 0
+
+    init {
+        viewModelScope.launch {
+            if (dao.hasPendingDeletion()) SyncWorker.enqueue(getApplication())
+        }
+    }
 
     fun message(value: String) { message.value = value }
     fun show(id: String) { page.value = id }
@@ -45,7 +55,9 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openTask(taskId: String) {
         selectedTaskId.value = taskId
+        runRefresh?.cancel()
         observer?.cancel()
+        photos.value = emptyList()
         observer = viewModelScope.launch {
             dao.observePhotos(taskId).collectLatest { photos.value = it }
         }
@@ -83,7 +95,10 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
                     if (!file.exists() || file.length() < 100) throw IllegalArgumentException("사진 파일이 비어 있습니다")
                     PhotoEntity(UUID.randomUUID().toString(), taskId, kind, file.absolutePath, PhotoUtils.sha256(file))
                 }
-                dao.newPhoto(entity)
+                if (!dao.newPhoto(entity)) {
+                    withContext(Dispatchers.IO) { file.delete() }
+                    return@launch
+                }
                 stored = true
                 SyncWorker.enqueue(getApplication())
                 message("촬영 사진이 기기에 저장됐습니다")
@@ -114,10 +129,21 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
 
     fun retakeLast() {
         val photo = photos.value.firstOrNull() ?: return
+        deleteCapturePhotos(photo.taskId, listOf(photo.id))
+    }
+
+    fun deleteCapturePhotos(taskId: String, photoIds: List<String>) {
         viewModelScope.launch {
-            dao.discard(photo.id)
-            SyncWorker.enqueue(getApplication())
-            message("이전 사진을 제외했습니다. 새 사진을 촬영하세요. 원본과 과거 결과는 보존됩니다.")
+            val removed = dao.discardCapturePhotos(taskId, photoIds)
+            if (removed < 0) {
+                message("3D 생성 요청이 서버에 접수된 뒤 촬영 사진을 삭제할 수 있습니다")
+            } else if (removed > 0) {
+                SyncWorker.enqueue(getApplication())
+                val selected = photoIds.toSet()
+                val files = dao.allPhotos(taskId).filter { it.discarded && it.id in selected }
+                withContext(Dispatchers.IO) { files.forEach { File(it.path).delete() } }
+                message("촬영 목록에서 사진 ${removed}장을 삭제했습니다")
+            }
         }
     }
 
@@ -128,34 +154,79 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
         val id = selectedTaskId.value
         if (id.isBlank()) return
         viewModelScope.launch {
+            if (runs.value.any { it.kind == kind && Rules.isGenerating(it.status) }) return@launch
             val shotCount = dao.countPhotos(id)
             val required = if (kind == "draft") Rules.DRAFT_SUGGESTION else Rules.FINAL_SUGGESTION
             if (shotCount < required) {
                 message("$kind 요청은 최소 ${required}장 촬영 후 가능합니다 (현재 $shotCount 장)")
                 return@launch
             }
-            val queued = dao.requestRun(id, kind, UUID.randomUUID().toString(), System.currentTimeMillis())
+            val runId = UUID.randomUUID().toString()
+            val queued = dao.requestRun(id, kind, runId, System.currentTimeMillis())
             if (queued == 0) {
                 message("전송 대기 중인 요청이 있습니다. 서버에 전송된 후 다시 요청해 주세요.")
                 return@launch
             }
             SyncWorker.enqueue(getApplication())
-            show(if (kind == "draft") "A03_DRAFT" else "A04")
-            message("요청을 기기에 저장했습니다. 네트워크 연결 시 서버에 전송됩니다.")
+            if (selectedTaskId.value == id) {
+                awaitingRun.value = GenerationRequest(id, kind, runId)
+                if (kind == "final") selectedRunId.value = ""
+                show(if (kind == "draft") "A03_DRAFT" else "A04")
+                message("요청을 기기에 저장했습니다. 네트워크 연결 시 서버에 전송됩니다.")
+            }
         }
     }
 
     fun refreshRuns() {
         val id = selectedTaskId.value
-        if (id.isBlank() || !server.ready()) return
+        if (id.isBlank() || runRefresh?.isActive == true || !server.ready()) return
         val revision = runsRevision
-        viewModelScope.launch {
+        val waiting = awaitingRun.value?.takeIf { it.taskId == id }
+        runRefresh = viewModelScope.launch {
             try {
+                val wasPending = waiting != null && dao.task(id)?.pendingRunId == waiting.runId
                 val current = withContext(Dispatchers.IO) { api.runs(id) }
-                if (selectedTaskId.value == id && revision == runsRevision) runs.value = current
+                if (selectedTaskId.value == id && revision == runsRevision) {
+                    runs.value = current
+                    if (waiting != null && awaitingRun.value == waiting &&
+                        (!wasPending || current.any { it.id == waiting.runId })) {
+                        awaitingRun.value = null
+                    }
+                }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (_: Exception) { /* 오프라인에도 촬영 화면 유지 */ }
+        }
+    }
+
+    fun deleteTask(taskId: String) {
+        viewModelScope.launch {
+            try {
+                if (dao.requestDeletion(taskId) == 0) return@launch
+                val task = dao.task(taskId) ?: return@launch
+                SyncWorker.enqueue(getApplication())
+                if (selectedTaskId.value == taskId) {
+                    runRefresh?.cancel()
+                    observer?.cancel()
+                    selectedTaskId.value = ""
+                    selectedRunId.value = ""
+                    glbFile.value = null
+                    if (awaitingRun.value?.taskId == taskId) awaitingRun.value = null
+                    runs.value = emptyList()
+                    photos.value = emptyList()
+                    back()
+                }
+                withContext(Dispatchers.IO) {
+                    deleteTaskData(getApplication(), dao, task, api.takeIf { server.ready() })
+                }
+                message("상품 작업을 삭제했습니다")
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                val detail = (ex.message ?: "서버 연결을 확인해 주세요").take(160)
+                dao.setError(taskId, detail)
+                message("상품 삭제 대기 중 · $detail")
+            }
         }
     }
 

@@ -14,5 +14,9 @@ fun main() {
     for (x in listOf("LK025_model.glb","LK025_spin.gif","LK025_main.jpg")) checkRule(Rules.allowedArtifact(x))
     for (x in listOf("../secret.jpg","/etc/passwd","secret.txt","")) checkRule(!Rules.allowedArtifact(x))
     checkRule(Rules.displayStatus("partial").contains("부분"))
+    checkRule(Rules.generationNotice("processing", false) == "3D 이미지 생성 중이니 기다려 주세요.")
+    checkRule(Rules.generationNotice("queued", false)?.contains("대기 중") == true)
+    checkRule(Rules.generationNotice(null, true)?.contains("전송") == true)
+    checkRule(Rules.generationNotice("ready", false) == null)
     println("SpinShot Rules smoke tests: $tests passed")
 }

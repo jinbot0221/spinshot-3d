@@ -11,6 +11,8 @@ import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.file.Files
 
 /** 네트워크가 복구되면 서버와 동기화. 전송 성공 여부를 DB에 저장해 중복 재전송을 방지.
  *
@@ -21,13 +23,18 @@ import kotlinx.coroutines.withContext
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val config = ServerConfig(applicationContext)
-        if (!config.ready()) return@withContext Result.failure()
         val dao = SpinDatabase.get(applicationContext).dao()
-        val api = ApiClient(config)
+        val api = if (config.ready()) ApiClient(config) else null
         try {
             var retryNeeded = false
-            for (task in dao.allTasks()) {
+            for (snapshot in dao.allTasks()) {
+                val task = dao.task(snapshot.id) ?: continue
                 try {
+                    if (task.pendingDelete) {
+                        deleteTaskData(applicationContext, dao, task, api)
+                        continue
+                    }
+                    if (api == null || dao.markServerTracked(task.id) == 0) continue
                     api.createTask(task)
                     val photos = dao.allPhotos(task.id)
                     val pending = task.pendingRunKind.isNotBlank()
@@ -35,19 +42,21 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     val before = photos.filter {
                         !pending || it.capturedAt <= task.pendingCutoff
                     }
-                    syncPhotos(api, dao, before)
+                    if (!syncPhotos(api, dao, task.id, before)) continue
                     if (pending) {
                         val actualVersion = api.taskVersion(task.id)
                         dao.setRemoteVersion(task.id, actualVersion)
                         // A response can be lost after the server commits the original snapshot.
                         val accepted = api.runs(task.id).any { it.id == task.pendingRunId }
                         if (!accepted) {
+                            if (dao.task(task.id)?.pendingDelete != false) continue
                             api.startRun(task.id, task.pendingRunId, task.pendingRunKind, actualVersion)
                         }
                         dao.clearRun(task.id, task.pendingRunId)
                     }
-                    syncPhotos(api, dao, dao.allPhotos(task.id))
-                    dao.setRemoteVersion(task.id, api.taskVersion(task.id))
+                    if (syncPhotos(api, dao, task.id, dao.allPhotos(task.id))) {
+                        dao.setRemoteVersion(task.id, api.taskVersion(task.id))
+                    }
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
@@ -63,18 +72,21 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         }
     }
 
-    private suspend fun syncPhotos(api: ApiClient, dao: SpinDao, photos: List<PhotoEntity>) {
+    private suspend fun syncPhotos(api: ApiClient, dao: SpinDao, taskId: String, photos: List<PhotoEntity>): Boolean {
         for (photo in photos) {
+            if (dao.task(taskId)?.pendingDelete != false) return false
             if (!photo.uploaded && !photo.discarded) {
                 api.uploadPhoto(photo)
                 dao.markUploaded(photo.id)
             }
-            // 이미 전송된 사진을 재촬영/제외한 경우엔 서버에서도 active 목록에서 제외.
-            if (photo.discarded && photo.uploaded && !photo.remoteDeleted) {
+            // 서버에서 늦게 도착하는 재전송까지 막고 기기 파일 삭제를 마칩니다.
+            if (photo.discarded && !photo.remoteDeleted) {
                 api.deletePhoto(photo)
+                Files.deleteIfExists(File(photo.path).toPath())
                 dao.remoteDeleted(photo.id)
             }
         }
+        return dao.task(taskId)?.pendingDelete == false
     }
 
     companion object {

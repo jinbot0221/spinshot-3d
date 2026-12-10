@@ -16,6 +16,13 @@ object Rules {
     }
     fun canDraft(shots: Int) = shots >= DRAFT_SUGGESTION
     fun canFinal(shots: Int) = shots >= FINAL_SUGGESTION
+    fun isGenerating(status: String) = status == "queued" || status == "processing"
+    fun generationNotice(status: String?, sending: Boolean): String? = when {
+        status == "processing" -> "3D 이미지 생성 중이니 기다려 주세요."
+        status == "queued" -> "3D 생성 대기 중입니다. 잠시 기다려 주세요."
+        sending -> "사진을 전송하고 3D 생성 요청을 보내는 중입니다."
+        else -> null
+    }
     fun displayStatus(code: String) = when (code) {
         "queued" -> "서버 대기 중"
         "processing" -> "서버에서 생성 중"

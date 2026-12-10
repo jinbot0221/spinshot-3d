@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     sku TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS deleted_tasks (
+    id TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS photos (
     id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
     sha256 TEXT NOT NULL, kind TEXT NOT NULL, relative_path TEXT NOT NULL,
@@ -22,6 +25,11 @@ CREATE TABLE IF NOT EXISTS photos (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS ix_photos_task ON photos(task_id);
+CREATE TABLE IF NOT EXISTS photo_exclusions (
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    photo_id TEXT NOT NULL,
+    PRIMARY KEY(task_id,photo_id)
+);
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
     kind TEXT NOT NULL CHECK(kind IN ('draft','final')),

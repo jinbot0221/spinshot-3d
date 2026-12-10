@@ -11,7 +11,7 @@ import pytest
 
 from spinshot.api import create_app
 from spinshot.config import Settings
-from spinshot.processor import process_one
+from spinshot.processor import claim_next, process_one
 from spinshot.db import connect
 
 TOKEN = "spinshot-test-token-must-be-random-and-long"
@@ -194,13 +194,36 @@ def test_photo_exclusion_keeps_old_original_for_snapshots(client):
     app, s = client
     t = make_task(app)
     p1, pid, b = add_photo(app, t)
+    _, other, _ = add_photo(app, t, image=jpg((55, 10, 80)))
+    assert run(app, t, "draft", 2)[0].status_code == 200
     r = app.delete(f"/v1/tasks/{t['id']}/photos/{pid}", headers=auth())
     assert r.status_code == 200
     assert app.delete(f"/v1/tasks/{t['id']}/photos/{pid}", headers=auth()).status_code == 200
     details = app.get(f"/v1/tasks/{t['id']}", headers=auth()).json()
-    assert details["version"] == 2
-    assert details["photos"] == []
+    assert details["version"] == 3
+    assert [p["id"] for p in details["photos"]] == [other]
     assert (s.data_dir / "tasks" / t["id"] / "originals" / f"{pid}.jpg").read_bytes() == b
+
+
+def test_delete_unreferenced_photo_and_block_late_upload(client):
+    app, s = client
+    task = make_task(app)
+    other = make_task(app, "LK026")
+    _, pid, original = add_photo(app, task)
+    _, other_pid, other_original = add_photo(app, other)
+    future_id = str(uuid4())
+    path = f"/v1/tasks/{task['id']}"
+
+    assert app.delete(f"{path}/photos/{future_id}", headers=auth()).status_code == 200
+    assert add_photo(app, task, photo_id=future_id)[0].status_code == 410
+    for _ in range(2):
+        assert app.delete(f"{path}/photos/{pid}", headers=auth()).status_code == 200
+
+    assert add_photo(app, task, photo_id=pid, image=original)[0].status_code == 409
+    deleted = app.get(path, headers=auth()).json()
+    assert deleted["version"] == 2 and deleted["photos"] == []
+    assert not (s.data_dir / "tasks" / task["id"] / "originals" / f"{pid}.jpg").exists()
+    assert (s.data_dir / "tasks" / other["id"] / "originals" / f"{other_pid}.jpg").read_bytes() == other_original
 
 
 def test_delete_completed_result_preserves_originals_and_other_runs(client, monkeypatch):
@@ -242,3 +265,65 @@ def test_delete_completed_result_preserves_originals_and_other_runs(client, monk
     assert [entry["id"] for entry in listed] == [previous["id"]]
     assert app.post(path, headers=auth(), json=result).json()["status"] == "deleted"
     assert process_one(settings) is False
+
+
+def test_delete_product_removes_its_data_and_allows_reregistering_object_id(client):
+    app, settings = client
+    task = make_task(app)
+    other = make_task(app, object_id="OTHER")
+    _, other_photo_id, other_bytes = add_photo(app, other)
+    for kind in ("base", "front", "top"):
+        add_photo(app, task, kind=kind)
+
+    res, completed = run(app, task, "final", 3)
+    assert res.status_code == 200
+    assert process_one(settings)
+    res, active = run(app, task, "final", 3)
+    assert res.status_code == 200
+    assert claim_next(settings)[0]["id"] == active["id"]
+
+    path = f"/v1/tasks/{task['id']}"
+    output = settings.data_dir / "tasks" / task["id"]
+    assert (output / "runs" / completed["id"]).is_dir()
+    assert app.delete(path).status_code == 401
+    assert app.delete(path, headers=auth()).status_code == 409
+    assert output.is_dir()
+    with connect(settings.data_dir) as db:
+        db.execute("UPDATE runs SET status='queued' WHERE id=?", (active["id"],))
+
+    for _ in range(2):
+        assert app.delete(path, headers=auth()).json()["status"] == "deleted"
+    assert not output.exists()
+    assert claim_next(settings) is None
+    assert app.get(path, headers=auth()).status_code == 404
+    assert app.get(f"{path}/runs", headers=auth()).status_code == 404
+    assert app.post("/v1/tasks", headers=auth(), json=task).status_code == 410
+    assert make_task(app, object_id=task["object_id"])["id"] != task["id"]
+    other_path = settings.data_dir / "tasks" / other["id"] / "originals" / f"{other_photo_id}.jpg"
+    assert other_path.read_bytes() == other_bytes
+
+
+def test_delete_product_retries_cleanup_and_stops_late_registration(client, monkeypatch):
+    from spinshot import api
+
+    app, settings = client
+    task = make_task(app)
+    add_photo(app, task)
+    path = f"/v1/tasks/{task['id']}"
+    output = settings.data_dir / "tasks" / task["id"]
+
+    def deny_cleanup(_directory):
+        raise PermissionError("test filesystem failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api.shutil, "rmtree", deny_cleanup)
+        assert app.delete(path, headers=auth()).status_code == 503
+    assert output.is_dir()
+    assert app.get(path, headers=auth()).status_code == 404
+    assert app.post("/v1/tasks", headers=auth(), json=task).status_code == 410
+    assert app.delete(path, headers=auth()).status_code == 200
+    assert not output.exists()
+
+    never_synced = {**task, "id": str(uuid4())}
+    assert app.delete(f"/v1/tasks/{never_synced['id']}", headers=auth()).status_code == 200
+    assert app.post("/v1/tasks", headers=auth(), json=never_synced).status_code == 410

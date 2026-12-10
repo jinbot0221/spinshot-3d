@@ -34,7 +34,7 @@ class ApiClient(private val settings: ServerConfig) {
 
     private fun readJson(request: Request): JSONObject = http.newCall(request).execute().use { r ->
         val content = r.body?.string().orEmpty()
-        if (!r.isSuccessful) throw IOException("서버 오류 ${r.code}: ${content.take(220)}")
+        if (!r.isSuccessful) throw ServerException(r.code, content)
         JSONObject(content)
     }
 
@@ -57,6 +57,15 @@ class ApiClient(private val settings: ServerConfig) {
         return readJson(buildRequest("/v1/tasks").post(jsonBody(data)).build()).getInt("version")
     }
 
+    fun deleteTask(taskId: String) {
+        try {
+            readJson(buildRequest("/v1/tasks/$taskId").delete().build())
+        } catch (ex: ServerException) {
+            if (ex.code == 405) throw IOException("상품 삭제를 사용하려면 서버를 v1.3.2 이상으로 업데이트해 주세요", ex)
+            throw ex
+        }
+    }
+
     /** 전송된 사진과 해시가 일치하면 이미 전송됨으로 응답하고 개수를 늘리지 않습니다. */
     fun uploadPhoto(photo: PhotoEntity) {
         val file = File(photo.path)
@@ -71,7 +80,11 @@ class ApiClient(private val settings: ServerConfig) {
     }
 
     fun deletePhoto(photo: PhotoEntity) {
-        readJson(buildRequest("/v1/tasks/${photo.taskId}/photos/${photo.id}").delete().build())
+        try {
+            readJson(buildRequest("/v1/tasks/${photo.taskId}/photos/${photo.id}").delete().build())
+        } catch (ex: ServerException) {
+            if (ex.code != 404 || photo.uploaded) throw ex
+        }
     }
 
     /** 원본 추가/재촬영 후 서버 버전이 오르면 현재 버전으로 생성 요청합니다. */
@@ -124,6 +137,9 @@ class ApiClient(private val settings: ServerConfig) {
         return destination
     }
 }
+
+private class ServerException(val code: Int, content: String) :
+    IOException("서버 오류 $code: ${content.take(220)}")
 
 data class RunInfo(
     val id: String, val kind: String, val status: String,
