@@ -55,7 +55,7 @@ object GlbReader {
             val itemType = a.getInt("componentType")
             val componentWidth = componentBytes(itemType)
             val stride = view.optInt("byteStride", componentWidth * components)
-            val start = view.getInt("byteOffset") + a.optInt("byteOffset", 0)
+            val start = view.optInt("byteOffset", 0) + a.optInt("byteOffset", 0)
             val count = a.getInt("count")
             require(count in 1..2_000_000 && stride >= componentWidth * components) { "GLB 길이 제한 초과" }
             require(start >= 0 && start.toLong() + (count.toLong()-1)*stride + components*componentWidth <= bin.size) { "GLB 범위 초과" }
@@ -78,7 +78,7 @@ object GlbReader {
             val imageIndex = spec.getJSONArray("textures").getJSONObject(texIdx).getInt("source")
             val img = spec.getJSONArray("images").getJSONObject(imageIndex)
             val bv = views.getJSONObject(img.getInt("bufferView"))
-            val offset = bv.getInt("byteOffset")
+            val offset = bv.optInt("byteOffset", 0)
             val len = bv.getInt("byteLength")
             if (len !in 1..15_000_000 || offset < 0 || offset + len > bin.size) null
             else bin.copyOfRange(offset, offset + len)

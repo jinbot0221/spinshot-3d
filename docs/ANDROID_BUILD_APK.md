@@ -1,6 +1,6 @@
-# SpinShot 3D v1.3 — Android Studio에서 APK 생성 (Windows CMD)
+# SpinShot 3D v1.3.1 — Android Studio에서 APK 생성 (Windows CMD)
 
-> v1.3 Debug APK는 Cloud Linux의 JDK 21에서 빌드했습니다. 서명 정보와 실기기 테스트 범위는 [테스트 보고서](TEST_REPORT.md)에 있습니다.
+> v1.3.1 Debug APK는 Cloud Linux의 JDK 21에서 빌드했습니다. 서명 정보와 실기기 테스트 범위는 [테스트 보고서](TEST_REPORT.md)에 있습니다.
 
 ## 1. 서버와 앱은 별도입니다
 
@@ -29,7 +29,7 @@ gradlew.bat :app:assembleDebug
 C:\LASTORE\SpinShot3D\android\app\build\outputs\apk\debug\app-debug.apk
 ```
 
-이 파일의 이름을 `LASTORE_SpinShot3D_v1.3_debug.apk`로 바꿔도 됩니다. **빌드 완료 전에는 이름만 APK로 만든 파일을 설치할 수 없습니다.**
+이 파일의 이름을 `LASTORE_SpinShot3D_v1.3.1-debug.apk`로 바꿔도 됩니다. **빌드 완료 전에는 이름만 APK로 만든 파일을 설치할 수 없습니다.**
 
 ## 3. Android 휴대폰 실기기 테스트
 
@@ -68,6 +68,6 @@ gradlew.bat :app:assembleDebug --stacktrace
 - Android Gradle Plugin: `9.5.0`; Gradle: `9.6.0`; Android compileSdk `37.1`.
 - Kotlin Compose Compiler Plugin: `2.4.21`; Compose BOM `2026.12.00`.
 - CameraX 1.7.0, Room 2.8.5, WorkManager 2.12.0.
-- 디버그용 `applicationId`: `kr.lastore.spinshot.debug`, 버전 `1.3.0-debug`.
+- 디버그용 `applicationId`: `kr.lastore.spinshot.debug`, 버전 `1.3.1-debug`.
 
 공식 참고: https://developer.android.com/build/releases/about-agp

@@ -1,6 +1,10 @@
-# LASTORE SpinShot 3D v1.3 · Cloudflare Quick Tunnel + Windows Docker + Android
+# LASTORE SpinShot 3D v1.3.1 · Cloudflare Quick Tunnel + Windows Docker + Android
 
 > **2026-12-10 외부 접속 시험 패키지:** 직원 휴대폰은 추가 VPN/Tailscale 없이 Android APK 한 개에서 HTTPS를 이용해 회사 Windows Docker 서버로 연결합니다. Android Debug APK의 빌드·서명 결과와 지원 버전은 [테스트 보고서](docs/TEST_REPORT.md)에서 확인할 수 있습니다.
+
+## 기존 v1.3 서버 업데이트
+
+서버 업데이트 ZIP을 기존 프로젝트 폴더에 덮어쓴 뒤 `START_ALL_QUICK.bat`을 실행합니다. 내장 CPU 복원 워커가 빌드되고 기존 토큰과 촬영 원본을 그대로 사용합니다. Android v1.3.1 APK는 기존 앱 위에 설치합니다. 워커 요구사항과 결과 저장 위치는 [서버 복원 안내](server/reconstruction/README.md)에 있습니다.
 
 ## 딱 세 단계
 
@@ -43,9 +47,9 @@ SpinShot3D/
 
 ## 구현 범위와 한계
 
-- Android: 작업(A01), 새 상품(A02), CameraX 촬영·초안(A03), 결과 요청(A04), 결과 검수(A05), 파일 저장(A06). Android Debug APK를 빌드했으며 휴대폰 촬영·전송·저장 검증은 남아 있습니다.
+- Android: 작업(A01), 새 상품(A02), CameraX 일반촬영·연속촬영·초안(A03), 결과 요청(A04), 결과 검수·삭제(A05), 파일 저장(A06). Android Debug APK를 빌드했으며 휴대폰 촬영·전송·저장 검증은 남아 있습니다.
 - Windows 서버: FastAPI / SQLite / 워커 / 원본 JPEG 무결성 검사 / JPG 추출 및 단계별 결과 관리. 서버 통합 테스트 실행 가능.
-- 실제 실물 사진에서 텍스처 포함 GLB 복원과 GLB 기반 360° GIF 생성은 **외부 3D 복원 엔진 미연결** 상태이며, JPG만 생성합니다. 가짜 GLB/GIF 성공을 표시하지 않습니다.
+- Docker 워커가 COLMAP과 OpenMVS로 사진에서 텍스처를 내장한 GLB를 복원하고 Blender로 360° 회전 GIF를 만듭니다. 유효한 결과만 앱에 표시합니다.
 - Linux Docker에서 API와 워커를 실행하고 로컬 HTTPS로 합성 사진의 업로드와 결과 저장을 검증했습니다. Windows Docker와 Cloudflare를 경유하는 휴대폰 연결은 현장 검증이 남아 있습니다. 세부 결과는 `docs/TEST_REPORT.md`에 기록했습니다.
 
 ## 실운영 주의

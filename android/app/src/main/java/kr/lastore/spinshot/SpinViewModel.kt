@@ -7,6 +7,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,12 +29,15 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
     val tasks = dao.observeTasks().stateIn(viewModelScope, SharingStarted.WhileSubscribed(3000), emptyList())
     val photos = MutableStateFlow<List<PhotoEntity>>(emptyList())
     val runs = MutableStateFlow<List<RunInfo>>(emptyList())
+    val selectedRunId = MutableStateFlow("")
+    val deletingRunId = MutableStateFlow<String?>(null)
     val selectedTaskId = MutableStateFlow("")
     val page = MutableStateFlow("A01")
     val message = MutableStateFlow("")
     val loading = MutableStateFlow(false)
     val glbFile = MutableStateFlow<String?>(null)
     private var observer: Job? = null
+    private var runsRevision = 0
 
     fun message(value: String) { message.value = value }
     fun show(id: String) { page.value = id }
@@ -47,6 +51,8 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
         }
         glbFile.value = null
         runs.value = emptyList()
+        selectedRunId.value = ""
+        runsRevision++
         show("A03")
         refreshRuns()
     }
@@ -65,18 +71,29 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** CameraX가 원본 JPEG를 디스크에 완성한 후에만 DB에 기록합니다. */
-    fun addCameraPhoto(taskId: String, file: File, kind: String) {
-        if (taskId.isBlank() || kind !in Rules.photoKinds) return
+    fun addCameraPhoto(taskId: String, file: File, kind: String, onStored: (Boolean) -> Unit = {}) {
+        if (taskId.isBlank() || kind !in Rules.photoKinds) {
+            onStored(false)
+            return
+        }
         viewModelScope.launch {
+            var stored = false
             try {
                 val entity = withContext(Dispatchers.IO) {
                     if (!file.exists() || file.length() < 100) throw IllegalArgumentException("사진 파일이 비어 있습니다")
                     PhotoEntity(UUID.randomUUID().toString(), taskId, kind, file.absolutePath, PhotoUtils.sha256(file))
                 }
                 dao.newPhoto(entity)
+                stored = true
                 SyncWorker.enqueue(getApplication())
                 message("촬영 사진이 기기에 저장됐습니다")
-            } catch (ex: Exception) { message("사진 보관 실패: ${ex.message}") }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                message("사진 보관 실패: ${ex.message}")
+            } finally {
+                onStored(stored)
+            }
         }
     }
 
@@ -131,11 +148,43 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshRuns() {
         val id = selectedTaskId.value
         if (id.isBlank() || !server.ready()) return
+        val revision = runsRevision
         viewModelScope.launch {
             try {
                 val current = withContext(Dispatchers.IO) { api.runs(id) }
-                if (selectedTaskId.value == id) runs.value = current
+                if (selectedTaskId.value == id && revision == runsRevision) runs.value = current
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (_: Exception) { /* 오프라인에도 촬영 화면 유지 */ }
+        }
+    }
+
+    fun deleteRun(run: RunInfo) {
+        val taskId = selectedTaskId.value
+        if (taskId.isBlank() || deletingRunId.value != null) return
+        deletingRunId.value = run.id
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.deleteRun(taskId, run.id) }
+                if (selectedTaskId.value == taskId) {
+                    runsRevision++
+                    runs.value = runs.value.filterNot { it.id == run.id }
+                    if (selectedRunId.value == run.id) selectedRunId.value = ""
+                    if (glbFile.value?.let { File(it).parentFile?.name } == run.id) glbFile.value = null
+                    message("서버 결과를 삭제했습니다")
+                    refreshRuns()
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                if (selectedTaskId.value == taskId) {
+                    runsRevision++
+                    message("결과 삭제 실패: ${ex.message}")
+                    refreshRuns()
+                }
+            } finally {
+                deletingRunId.value = null
+            }
         }
     }
 
@@ -177,8 +226,11 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
                     api.download(id, run.id, filename, File(getApplication<Application>().cacheDir,
                         "models/${run.id}/$filename"))
                 }
-                glbFile.value = result.absolutePath
-                show("A05_MODEL")
+                if (selectedTaskId.value == id && deletingRunId.value != run.id &&
+                    runs.value.any { it.id == run.id && it.status in setOf("ready", "partial") }) {
+                    glbFile.value = result.absolutePath
+                    show("A05_MODEL")
+                }
             } catch (ex: Exception) { message("GLB 열기 실패: ${ex.message}") }
             finally { loading.value = false }
         }
@@ -190,11 +242,12 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
             message("승인된 파일이 아닙니다")
             return
         }
+        val taskId = selectedTaskId.value
         viewModelScope.launch {
             loading.value = true
             try {
                 val path = withContext(Dispatchers.IO) {
-                    api.download(selectedTaskId.value, run.id, fileName,
+                    api.download(taskId, run.id, fileName,
                         File(getApplication<Application>().cacheDir, "downloads/${run.id}/$fileName"))
                 }
                 withContext(Dispatchers.IO) {

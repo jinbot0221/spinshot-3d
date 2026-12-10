@@ -14,6 +14,7 @@ import hmac
 import io
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -48,7 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_db(settings.data_dir)
         yield
 
-    app = FastAPI(title="LASTORE SpinShot 3D Private API", version="1.3.0", lifespan=lifespan,
+    app = FastAPI(title="LASTORE SpinShot 3D Private API", version="1.3.1", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
 
     def require_staff(authorization: str = Header(default="")):
@@ -187,8 +188,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with connect(settings.data_dir) as c:
             if not c.execute("SELECT 1 FROM tasks WHERE id=?", (str(task_id),)).fetchone():
                 raise HTTPException(404, "작업을 찾을 수 없습니다")
-            rs = c.execute("SELECT * FROM runs WHERE task_id=? ORDER BY created_at DESC,id DESC", (str(task_id),)).fetchall()
+            rs = c.execute("""SELECT * FROM runs WHERE task_id=? AND status<>'deleted'
+                              ORDER BY created_at DESC,id DESC""", (str(task_id),)).fetchall()
             return [render_run(row) for row in rs]
+
+    @app.delete("/v1/tasks/{task_id}/runs/{run_id}", dependencies=[Depends(require_staff)])
+    def delete_run(task_id: UUID, run_id: UUID):
+        tid, rid = str(task_id), str(run_id)
+        with connect(settings.data_dir) as c:
+            row = c.execute("SELECT status FROM runs WHERE task_id=? AND id=?", (tid, rid)).fetchone()
+            if row is None:
+                raise HTTPException(404, "삭제할 결과를 찾을 수 없습니다")
+            if row["status"] == "deleted":
+                return {"id": rid, "status": "deleted"}
+            if row["status"] not in {"ready", "partial", "deleting"}:
+                raise HTTPException(409, "처리가 끝난 결과만 삭제할 수 있습니다")
+            # 로컬 파일 삭제가 중단되어도 결과가 다시 공개되지 않고 재시도할 수 있습니다.
+            c.execute("UPDATE runs SET status='deleting' WHERE id=?", (rid,))
+
+        directory = settings.data_dir / "tasks" / tid / "runs" / rid
+        with connect(settings.data_dir) as c:
+            try:
+                if directory.exists():
+                    shutil.rmtree(directory)
+            except OSError as exc:
+                raise HTTPException(503, "결과 파일을 지우지 못했습니다. 삭제를 다시 시도하세요") from exc
+            # 같은 요청 UUID가 재전송되어도 삭제된 결과를 다시 생성하지 않습니다.
+            c.execute("UPDATE runs SET status='deleted',artifacts_json='[]',error='' WHERE id=?", (rid,))
+        return {"id": rid, "status": "deleted"}
 
     @app.get("/v1/tasks/{task_id}/runs/{run_id}/files/{filename}", dependencies=[Depends(require_staff)])
     def get_artifact(task_id: UUID, run_id: UUID, filename: str):

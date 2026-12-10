@@ -4,8 +4,10 @@
 # 실제 운영 시 보안 및 고정 도메인 구성을 별도로 준비하세요.
 services:
   api:
-    build: .
-    image: lastore-spinshot3d:1.3
+    build:
+      context: .
+      target: api
+    image: lastore-spinshot3d:1.3.1
     restart: unless-stopped
     ports:
       - "127.0.0.1:8006:8000"
@@ -22,8 +24,10 @@ services:
       timeout: 5s
       retries: 3
   worker:
-    build: .
-    image: lastore-spinshot3d:1.3
+    build:
+      context: .
+      target: worker
+    image: lastore-spinshot3d-worker:1.3.1
     restart: unless-stopped
     command: ["python", "-m", "spinshot.processor"]
     environment:
@@ -31,8 +35,8 @@ services:
       SPINSHOT_DATA_DIR: /data
       SPINSHOT_MIN_DRAFT_PHOTOS: ${SPINSHOT_MIN_DRAFT_PHOTOS:-20}
       SPINSHOT_MIN_FINAL_PHOTOS: ${SPINSHOT_MIN_FINAL_PHOTOS:-40}
-      # 빈 값이면 사진/JPG만 생성하며 절대 가짜 3D 성공을 표시하지 않습니다.
-      SPINSHOT_RECON_COMMAND: ${SPINSHOT_RECON_COMMAND:-}
+      # 기존 .env가 비어 있어도 컨테이너 내장 CPU 복원 엔진을 사용합니다.
+      SPINSHOT_RECON_COMMAND: ${SPINSHOT_RECON_COMMAND:-python /opt/spinshot/reconstruct.py}
     volumes:
       - ./runtime:/data
       # 승인한 외부 3D 복원 플러그인 스크립트를 연결할 때에만 사용

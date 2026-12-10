@@ -17,9 +17,9 @@
 | `android/.../GlbPreview.kt` | 실제 GLB 2.0 표준 파일의 기본 메시·텍스처 OpenGL ES 3 뷰어 | 일부 GLB 확장/노드 변환/PBR 미지원 |
 | `server/spinshot/api.py` | FastAPI 인증, 고유 ID·사진 형식/해시 검증, 요청 큐 등록/다운로드 | 업로드 멱등성과 409 충돌 처리 |
 | `server/spinshot/db.py` | SQLite 모델·스냅샷/인덱스, WAL, 트랜잭션 | 데이터 마이그레이션은 향후 설계 필요 |
-| `server/spinshot/processor.py` | 촬영 원본→500 JPG, 생성 큐, GLB 유효성 확인 및 모델 기반 GIF | **실제 3D 복원은 외부 엔진 미연결**, 가짜 출력 생성 금지 |
+| `server/spinshot/processor.py` | 촬영 원본→500 JPG, 생성 큐, GLB 유효성 확인 및 모델 기반 GIF | COLMAP·OpenMVS CPU 복원 및 Blender 회전 렌더링 연동 |
 | `server/compose.yaml` | API와 worker 별도 컨테이너, 데이터 bind volume | 8006을 127.0.0.1에만 바인딩 |
-| `server/Dockerfile` | 경량 Python Linux 컨테이너 빌드 | 외부 GPU 엔진 설치 안 함 |
+| `server/Dockerfile` | API 및 복원 워커 컨테이너 빌드 | 3D 도구는 워커 이미지에 설치 |
 | `server/.env.example` | API 토큰/컷 수/3D 복원 명령 템플릿 | 랜덤 토큰 입력 후 `.env`로 복사, Git 커밋 금지 |
 | `.github/workflows/android-debug-apk.yml` | Android SDK 환경의 클라우드 디버그 APK 빌드 예시 | 자동 실행은 저장소 연결 후에만 가능 |
 
@@ -38,16 +38,16 @@
 3. `SyncWorker`는 요청 당시의 사진만 먼저 전송하고, `source_version`과 요청 UUID를 고정해 서버 큐에 등록합니다.
 4. Worker는 `final` 요청을 우선 처리합니다. 각 run은 불변 작업 ID·촬영 버전·사진 스냅샷을 별도로 보관합니다.
 5. 서버에 검증된 복원 도구가 없으면 **사진 JPG만 생성하고 `partial`과 원인을 기록**합니다. 앱도 GLB·GIF를 표시하지 않습니다.
-6. 복원 도구가 실제 GLB를 만들면 메시 검증 후 그 GLB로 GIF를 렌더링합니다. 현재 CPU GIF 프리뷰는 미세한 텍스처 충실도가 부족할 수 있습니다.
+6. 복원 도구가 실제 GLB를 만들면 메시 검증 후 Blender CPU 렌더러로 그 모델의 360° GIF를 생성합니다.
 7. Android A05에서는 실제 GLB 파일을 내려받아 기본 OpenGL 메시 뷰어로 회전·확대합니다. 외부 URI/GLB 고급 확장 형식은 기본 구현에서 미지원입니다.
-8. A06에서는 서버가 생성했다고 확정한 JPG/GLB/GIF 파일만 Android 공유 다운로드 폴더로 저장합니다.
+8. A06에서는 서버가 생성했다고 확정한 JPG/GLB/GIF 파일만 Android 공유 다운로드 폴더로 저장합니다. A05에서 선택한 결과 버전의 서버 파일을 삭제할 수 있습니다.
 
 ## 4. 사진/출력 제한과 유의점
 
 - 촬영 원본: 서버 업로드는 JPEG, 해시 검사와 크기/픽셀 제한. 갤러리 PNG/HEIC은 휴대폰에서 JPEG 사본으로 변환됩니다. 원본 갤러리 파일 자체를 변경하지 않습니다.
 - JPG 내보내기: 500×500px, 1MB 이하 *목표*. 원본을 비율 유지해 흰 여백으로 채웁니다. **실제 물체를 자동으로 정교하게 배경 분리하는 AI 보정은 구현하지 않았습니다.**
 - GIF: 500×500px/1MB 이하 목표, *실제 GLB가 생성된 경우에만* 출력.
-- GLB: 실제 textured mesh 생성 도구 연결이 필요한 별도 GPU/CPU 작업. 현재 테스트에서 GIF 생성에 사용한 synthetic GLB는 테스트 픽스처이지 사용자 상품의 복원이 아닙니다.
+- GLB: 여러 각도 사진에서 얻은 입체 표면과 내장 이미지 텍스처를 포함합니다. Android 기본 뷰어의 용량 한도는 70MB입니다.
 - 파일 저장: Android 10(API29)+ MediaStore.Downloads, 파일 단위 저장 실패는 개별 재시도 가능.
 - 비밀: API 토큰은 서버 `.env`, Android Keystore에 저장. **단일 공유 토큰은 최소 MVP용**이며 직원별 계정·토큰 회전·감사로그는 실제 운영 전 추가 필요합니다.
 
@@ -57,11 +57,10 @@
 - 3D 촬영 수: `Rules.kt`, 서버 `.env`의 `SPINSHOT_MIN_DRAFT_PHOTOS`, `SPINSHOT_MIN_FINAL_PHOTOS`를 **같이** 수정합니다.
 - 서버 포트: `server/compose.yaml`의 `127.0.0.1:8006:8000`, Tailscale Serve 8006도 같이 수정합니다.
 - 앱 화면: `MainActivity.kt`에서 `HomeScreen/CreateScreen/CaptureScreen/DraftScreen/ProcessingScreen/ResultScreen/SaveScreen`을 변경합니다.
-- 향후 3D 엔진: `server/reconstruction/README.md`를 먼저 읽고 GPU 실증 성공 이후 등록합니다.
+- 3D 엔진과 Windows Docker 업데이트는 [서버 복원 안내](../server/reconstruction/README.md)를 참고하세요.
 
 ## 6. 지금 소스에서 구현하지 않은 부분
 
-- 실제 다중 사진에서 3D 모델을 복원하는 COLMAP/OpenMVS/Gaussian Splatting 작업 전체.
 - 서버 재구성 사진을 3D 렌더된 각도 JPG로 변경하는 고급 렌더 파이프라인.
 - Flutter/Unity 등 대체 UI 사용(이 프로젝트는 Native Compose 앱).
 - 사용자별 직원 계정 발급/권한 변경/휴대폰 분실 시 토큰 폐기.
@@ -79,4 +78,4 @@
 - `android/.../MainActivity.kt`: 서버 설정 도움말에 Quick Tunnel 임시 HTTPS URL을 안내합니다.
 - `android/.../ServerConfig.kt`: HTTPS 주소 검증, 경로(`/health`)·포트 오입력 차단, Android Keystore 토큰 암호화 유지.
 
-실제 GLB 복원 엔진은 미연결 상태입니다. Debug APK 및 Linux Docker 검증 결과는 [테스트 보고서](TEST_REPORT.md)에 기록했습니다.
+Debug APK 및 Linux Docker 검증 결과는 [테스트 보고서](TEST_REPORT.md)에 기록했습니다.

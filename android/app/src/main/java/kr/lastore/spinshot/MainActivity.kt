@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -93,7 +95,7 @@ private fun SpinApp(vm: SpinViewModel = viewModel()) {
             TopAppBar(
                 title = { Column {
                     Text("LASTORE  SpinShot 3D", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text(if (page == "A01") "상품 3D 촬영 · 직원용 v1.3" else task?.objectId ?: "촬영 작업",
+                    Text(if (page == "A01") "상품 3D 촬영 · 직원용 v1.3.1" else task?.objectId ?: "촬영 작업",
                         fontSize = 11.sp, color = Color.Gray)
                 } },
                 navigationIcon = { if (page != "A01") TextButton(onClick = vm::back) { Text("〈 목록") } },
@@ -216,6 +218,9 @@ private val kinds = listOf("base" to "기본 높이", "upper" to "위쪽 사선"
 @Composable
 private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<PhotoEntity>) {
     var kind by remember(task.id) { mutableStateOf("base") }
+    var continuousMode by remember(task.id) { mutableStateOf(false) }
+    var continuousRunning by remember(task.id) { mutableStateOf(false) }
+    var inFlight by remember(task.id) { mutableStateOf(false) }
     val context = LocalContext.current
     var permission by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permission = it }
@@ -223,14 +228,76 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
         if (uri != null) vm.addGalleryPhoto(task.id, uri, kind)
     }
     val controller = remember(context) { LifecycleCameraController(context).apply { setEnabledUseCases(CameraController.IMAGE_CAPTURE) } }
+    val preview = remember(controller) {
+        PreviewView(context).apply {
+            this.controller = controller
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
     val lifecycle = LocalLifecycleOwner.current
-    DisposableEffect(permission, lifecycle) {
+    val lifecycleState by lifecycle.lifecycle.currentStateFlow.collectAsState()
+    var streaming by remember(preview) { mutableStateOf(false) }
+    DisposableEffect(permission, lifecycle, controller) {
+        val observer = Observer<PreviewView.StreamState> { state ->
+            streaming = state == PreviewView.StreamState.STREAMING
+        }
         if (permission) {
+            preview.previewStreamState.observe(lifecycle, observer)
             runCatching { controller.bindToLifecycle(lifecycle) }
                 .onFailure { vm.message("카메라 시작 실패: ${it.message}") }
         }
-        onDispose { controller.unbind() }
+        onDispose {
+            preview.previewStreamState.removeObserver(observer)
+            controller.unbind()
+        }
     }
+    val cameraReady = permission && streaming && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    fun captureFailure(error: Throwable) {
+        inFlight = false
+        continuousRunning = false
+        vm.message("촬영 실패: ${error.message}")
+    }
+    fun captureOne() {
+        if (!cameraReady || inFlight) return
+        val shotKind = kind
+        inFlight = true
+        val file = try {
+            PhotoUtils.createPhotoFile(context, task.id)
+        } catch (error: Exception) {
+            captureFailure(error)
+            return
+        }
+        try {
+            val options = ImageCapture.OutputFileOptions.Builder(file).build()
+            controller.takePicture(options, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    vm.addCameraPhoto(task.id, file, shotKind) { stored ->
+                        inFlight = false
+                        if (!stored) continuousRunning = false
+                    }
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    file.delete()
+                    captureFailure(exception)
+                }
+            })
+        } catch (error: Exception) {
+            file.delete()
+            captureFailure(error)
+        }
+    }
+    val captureLatest by rememberUpdatedState(newValue = { captureOne() })
+    LaunchedEffect(continuousRunning, cameraReady, task.id) {
+        if (!cameraReady) continuousRunning = false
+        if (continuousRunning && cameraReady) {
+            while (true) {
+                captureLatest()
+                delay(1000)
+            }
+        }
+    }
+    val captureInProgress = continuousRunning || inFlight
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp)) {
         ScreenTitle("A03 · 안내 촬영", "상품을 돌면서 촬영해요", "상품은 고정하고 휴대폰을 이동하세요 · 최근 사진 ${photos.size}장")
@@ -238,6 +305,15 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
             FilterChip(selected=true, onClick={ vm.show("A03") }, label={Text("찍은 사진 (${photos.size})")})
             FilterChip(selected=false, onClick={vm.show("A03_DRAFT")}, label={Text("3D 초안")})
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !continuousMode, onClick = {
+                continuousRunning = false
+                continuousMode = false
+            }, label = { Text("일반촬영") })
+            FilterChip(selected = continuousMode, onClick = { continuousMode = true },
+                label = { Text("연속촬영") })
+        }
+        if (continuousMode) Text("약 1초 간격으로 촬영합니다. 상품 주변을 천천히 이동하세요.", fontSize = 12.sp)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             kinds.forEach { (code,label) ->
                 FilterChip(selected=kind==code, onClick={kind=code}, label={Text(label, fontSize=11.sp)})
@@ -245,22 +321,23 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
         }
         if (permission) {
             Box(Modifier.fillMaxWidth().height(330.dp).background(Dark, RoundedCornerShape(14.dp))) {
-                AndroidView(factory={ PreviewView(it).apply { this.controller=controller; scaleType=PreviewView.ScaleType.FILL_CENTER } },
+                AndroidView(factory={ preview },
                     modifier=Modifier.fillMaxSize())
                 Text("${photos.size} / 60장 · ${kinds.firstOrNull{it.first==kind}?.second}",
                     color=Color.White, fontSize=12.sp, modifier=Modifier.align(Alignment.TopEnd)
                         .padding(12.dp).background(Color.Black.copy(alpha=.65f), RoundedCornerShape(8.dp)).padding(8.dp))
-                Button(onClick={
-                    val shotKind = kind
-                    val f=PhotoUtils.createPhotoFile(context,task.id)
-                    val opts=ImageCapture.OutputFileOptions.Builder(f).build()
-                    controller.takePicture(opts, ContextCompat.getMainExecutor(context), object: ImageCapture.OnImageSavedCallback {
-                        override fun onImageSaved(output: ImageCapture.OutputFileResults) { vm.addCameraPhoto(task.id, f, shotKind) }
-                        override fun onError(exception: ImageCaptureException) { vm.message("촬영 실패: ${exception.message}") }
+                Button(onClick = {
+                    if (continuousMode) continuousRunning = !continuousRunning else captureOne()
+                }, enabled = continuousRunning || (cameraReady && !inFlight),
+                    colors = ButtonDefaults.buttonColors(containerColor = Orange),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp).heightIn(min = 56.dp),
+                    shape = RoundedCornerShape(40.dp)) {
+                    Text(when {
+                        continuousRunning -> "연속촬영 중지"
+                        continuousMode -> "연속촬영 시작"
+                        else -> "사진 촬영"
                     })
-                }, colors=ButtonDefaults.buttonColors(containerColor=Orange),
-                    modifier=Modifier.align(Alignment.BottomCenter).padding(12.dp).size(74.dp),
-                    shape=RoundedCornerShape(40.dp)) { Text("◎",fontSize=23.sp) }
+                }
             }
         } else {
             SoftCard {
@@ -270,8 +347,9 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
             }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick={selectPhoto.launch("image/*")}, modifier=Modifier.weight(1f)) { Text("사진 가져오기") }
-            OutlinedButton(onClick=vm::retakeLast, enabled=photos.isNotEmpty(), modifier=Modifier.weight(1f)) { Text("최근 컷 제외") }
+            OutlinedButton(onClick={selectPhoto.launch("image/*")}, enabled = !captureInProgress,
+                modifier=Modifier.weight(1f)) { Text("사진 가져오기") }
+            OutlinedButton(onClick=vm::retakeLast, enabled=photos.isNotEmpty() && !captureInProgress, modifier=Modifier.weight(1f)) { Text("최근 컷 제외") }
         }
         LinearProgressIndicator(progress={ (photos.size / 60f).coerceIn(0f,1f) }, modifier=Modifier.fillMaxWidth(), color=Orange)
         Text("기본 높이 한 바퀴(약 20장) 후 초안 생성 · 최종은 40~60장 촬영 권장", fontSize=11.sp, color=Color.Gray)
@@ -284,8 +362,9 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
                 } }
             }
         }
-        OrangeButton("3D 초안 만들기", enabled=Rules.canDraft(photos.size), click={ vm.request("draft") })
-        OutlinedButton(onClick={vm.show("A04")}, modifier=Modifier.fillMaxWidth()) { Text("최종 생성 화면으로") }
+        OrangeButton("3D 초안 만들기", enabled=Rules.canDraft(photos.size) && !captureInProgress, click={ vm.request("draft") })
+        OutlinedButton(onClick={vm.show("A04")}, enabled = !captureInProgress,
+            modifier=Modifier.fillMaxWidth()) { Text("최종 생성 화면으로") }
     }
 }
 
@@ -332,7 +411,7 @@ private fun ProcessingScreen(vm: SpinViewModel, task: TaskEntity, runs: List<Run
             Text("로컬 촬영 $shotCount 장 · 서버 현재 버전 ${final?.sourceVersion ?: task.remoteVersion}")
             Text(final?.let { Rules.displayStatus(it.status) } ?: "최종 요청 전", color=Orange)
             if (final?.error?.isNotBlank() == true) Text(final.error,color=Color(0xFFB15A1B),fontSize=12.sp)
-            Text("3D 복원 엔진이 서버에 없다면 JPG만 저장되며 부분 완료라고 표시됩니다.",fontSize=12.sp, color=Color.Gray)
+            Text("복원 중 오류가 나도 생성된 JPG와 모델은 결과에서 저장할 수 있습니다.",fontSize=12.sp, color=Color.Gray)
         }
         OrangeButton("최종 3D 생성 요청",enabled=Rules.canFinal(shotCount),click={vm.request("final")})
         if (shotCount < Rules.FINAL_SUGGESTION) Text("최종 생성은 ${Rules.FINAL_SUGGESTION}장 이상 촬영한 뒤 활성화됩니다.",color=Color.Gray,fontSize=12.sp)
@@ -344,7 +423,20 @@ private fun ProcessingScreen(vm: SpinViewModel, task: TaskEntity, runs: List<Run
 
 @Composable
 private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>) {
-    val final = runs.firstOrNull { it.kind == "final" && it.status in setOf("ready","partial") }
+    val selectedId by vm.selectedRunId.collectAsStateWithLifecycle()
+    val deletingId by vm.deletingRunId.collectAsStateWithLifecycle()
+    val choices = runs.filter { it.kind == "final" && it.status in setOf("ready", "partial", "deleting") }
+    val final = choices.firstOrNull { it.id == selectedId } ?: choices.firstOrNull()
+    var confirmDelete by remember { mutableStateOf<RunInfo?>(null) }
+    confirmDelete?.let { result ->
+        AlertDialog(onDismissRequest = { confirmDelete = null },
+            title = { Text("서버 결과를 삭제할까요?") },
+            text = { Text("선택한 결과의 JPG·GLB·GIF를 서버에서 삭제합니다. 촬영 원본과 휴대폰에 저장한 파일은 보관됩니다.") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = null; vm.deleteRun(result) }) { Text("삭제") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("취소") } })
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
         ScreenTitle("A05 · 결과 검수", "실제 상품과 비교해요", "완성된 파일만 표시합니다. 실물 흠집 사진과 반드시 비교해 주세요.")
         if (final == null) {
@@ -353,11 +445,22 @@ private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>) {
             }
             OrangeButton("생성 상태 확인",click={vm.show("A04")})
         } else {
+            if (choices.size > 1) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    choices.forEachIndexed { index, result ->
+                        FilterChip(selected = result.id == final.id, onClick = { vm.selectedRunId.value = result.id },
+                            label = { Text("결과 ${choices.size - index} · 사진 버전 ${result.sourceVersion}") })
+                    }
+                }
+            }
+            val deleteInProgress = deletingId == final.id
+            val canOpenFiles = final.status != "deleting" && !deleteInProgress
             SoftCard {
-                Text(Rules.displayStatus(final.status),fontWeight=FontWeight.Bold,color=Orange)
+                Text(if (deleteInProgress) "삭제 중" else Rules.displayStatus(final.status),
+                    fontWeight=FontWeight.Bold,color=Orange)
                 if (final.error.isNotBlank()) Text(final.error,color=Color(0xFFB15A1B),fontSize=12.sp)
                 Text("촬영 집합 버전 ${final.sourceVersion}",fontSize=12.sp,color=Color.Gray)
-                final.artifacts.forEach { name ->
+                if (canOpenFiles) final.artifacts.forEach { name ->
                     val isModel=name.endsWith(".glb")
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Text(name, modifier=Modifier.weight(1f),fontSize=12.sp)
@@ -367,9 +470,13 @@ private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>) {
                     }
                 }
             }
-            if (final.artifacts.none { it.endsWith(".glb") })
+            if (canOpenFiles && final.artifacts.none { it.endsWith(".glb") })
                 Text("실제 3D 모델이 생성되지 않았습니다. 상품 사진 JPG만 활용할 수 있습니다.",fontSize=12.sp,color=Color.Red)
-            OrangeButton("GLB · GIF · JPG 선택 저장",click={vm.show("A06")})
+            if (canOpenFiles) OrangeButton("GLB · GIF · JPG 선택 저장",click={vm.show("A06")})
+            OutlinedButton(onClick = { confirmDelete = final }, enabled = deletingId == null,
+                modifier = Modifier.fillMaxWidth()) {
+                Text(if (final.status == "deleting") "결과 삭제 재시도" else "서버 결과 삭제")
+            }
         }
     }
 }
@@ -392,7 +499,9 @@ private fun ModelScreen(path: String?, vm: SpinViewModel) {
 
 @Composable
 private fun SaveScreen(vm: SpinViewModel, runs: List<RunInfo>) {
-    val final = runs.firstOrNull { it.kind == "final" && it.status in setOf("ready","partial") }
+    val selectedId by vm.selectedRunId.collectAsStateWithLifecycle()
+    val choices = runs.filter { it.kind == "final" && it.status in setOf("ready", "partial") }
+    val final = choices.firstOrNull { it.id == selectedId } ?: choices.firstOrNull()
     val chosen = remember(final?.id) { mutableStateListOf<String>().apply { addAll(final?.artifacts ?: emptyList()) } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
         ScreenTitle("A06 · 파일 저장", "필요한 파일을 저장해요", "카페24에는 JPG·GIF를 운영자가 직접 등록합니다.")

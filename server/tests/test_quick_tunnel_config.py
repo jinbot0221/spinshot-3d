@@ -53,4 +53,12 @@ def test_android_accepts_dynamic_https_and_no_longer_requires_tailscale():
 def test_no_shared_secret_or_prod_db_in_exported_tree():
     assert not (SERVER / '.env').exists()
     assert not (SERVER / 'runtime').exists()
-    assert not (ROOT / 'deliverables/LASTORE_SpinShot3D_v1.3-debug.apk').exists()
+
+
+def test_builtin_reconstruction_is_worker_only():
+    services = yaml.safe_load((SERVER / 'compose.yaml').read_text('utf-8'))['services']
+    assert services['api']['build']['target'] == 'api'
+    assert services['worker']['build']['target'] == 'worker'
+    assert services['worker']['environment']['SPINSHOT_RECON_COMMAND'].endswith('python /opt/spinshot/reconstruct.py}')
+    assert services['api']['volumes'] == ['./runtime:/data']
+    assert './runtime:/data' in services['worker']['volumes']

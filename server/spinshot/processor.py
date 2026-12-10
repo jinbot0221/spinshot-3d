@@ -8,11 +8,12 @@
   쉘을 통과하지 않아 문자열 명령 주입을 차단합니다.
 """
 from __future__ import annotations
-import hashlib
 import json
 import math
 import shlex
+import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageOps
@@ -20,6 +21,7 @@ from .config import Settings, from_env
 from .db import connect, init_db
 
 PHOTO_LABELS = ["main", "front", "left", "right", "back", "top"]
+TURNTABLE_SCRIPT = Path("/opt/spinshot/render_turntable.py")
 
 
 def jpg_square(source: Path, destination: Path, size: int = 500, max_bytes: int = 1_000_000):
@@ -129,15 +131,50 @@ def gif_from_glb(path: Path, output: Path, width: int = 500, frames: int = 18):
             pts = [(int(projected[j, 0]), int(width - projected[j, 1])) for j in face]
             color = tuple(int(v) for v in colors[idx])
             draw.polygon(pts, fill=color)
-        renders.append(frame.quantize(colors=64))
+        renders.append(frame)
+    save_spin_gif(renders, output)
+
+
+def save_spin_gif(renders: list[Image.Image], output: Path):
     output.parent.mkdir(parents=True, exist_ok=True)
-    for frame_count in (frames, 12, 8):
-        subset = renders[::max(1, math.ceil(frames / frame_count))]
-        subset[0].save(output, save_all=True, append_images=subset[1:], duration=115, loop=0,
-                       optimize=True, disposal=2)
-        if output.stat().st_size <= 1_000_000:
-            return
+    temporary = output.with_suffix(".tmp.gif")
+    try:
+        for requested_count, colors in ((18, 96), (12, 64), (8, 48), (6, 32)):
+            count = min(len(renders), requested_count)
+            subset = [renders[i * len(renders) // count].quantize(colors=colors, dither=Image.Dither.NONE)
+                      for i in range(count)]
+            subset[0].save(temporary, save_all=True, append_images=subset[1:],
+                           duration=round(2100 / count), loop=0, optimize=True, disposal=2)
+            if temporary.stat().st_size <= 1_000_000:
+                temporary.replace(output)
+                return
+    finally:
+        temporary.unlink(missing_ok=True)
     raise RuntimeError("GIF를 1MB 이하로 만들지 못했습니다")
+
+
+def render_final_gif(model: Path, output: Path):
+    if not TURNTABLE_SCRIPT.is_file():
+        gif_from_glb(model, output)
+        return
+    with tempfile.TemporaryDirectory(prefix="spinshot-rotation-") as temp:
+        result = subprocess.run(
+            ["blender", "--background", "--factory-startup", "--threads", "4", "--python-exit-code", "1",
+             "--python", str(TURNTABLE_SCRIPT), "--", str(model), temp],
+            capture_output=True, text=True, timeout=900,
+        )
+        files = sorted(Path(temp).glob("*.png"))
+        if result.returncode or len(files) != 18:
+            detail = (result.stderr or result.stdout).strip()[-500:]
+            raise RuntimeError(f"GLB 회전 렌더링 실패: {detail}")
+        renders = []
+        for file in files:
+            with Image.open(file) as rgba:
+                image = rgba.convert("RGBA")
+                white = Image.new("RGB", image.size, "white")
+                white.paste(image, mask=image.getchannel("A"))
+                renders.append(white)
+        save_spin_gif(renders, output)
 
 
 def reconstruct(settings: Settings, kind: str, inputs: list[dict], run_dir: Path,
@@ -145,26 +182,31 @@ def reconstruct(settings: Settings, kind: str, inputs: list[dict], run_dir: Path
     """독립 3D 복원 도구를 호출. 설정이 없다면 성공했다고 가장하지 않습니다."""
     if not settings.reconstruct_command:
         raise RuntimeError("3D 복원 엔진 미설정: SPINSHOT_RECON_COMMAND 필요 (실물 JPG만 생성됨)")
-    photos_dir = run_dir / "reconstruction_inputs"
-    photos_dir.mkdir(exist_ok=True)
-    for i, item in enumerate(inputs):
-        if item["kind"] in ("damage", "parts"):
-            continue
-        src = settings.data_dir / item["relative_path"]
-        (photos_dir / f"{i:03d}.jpg").write_bytes(src.read_bytes())
-    if len(list(photos_dir.glob("*.jpg"))) < 3:
+    angles = [item for item in inputs if item["kind"] not in ("damage", "parts")]
+    if len(angles) < 3:
         raise RuntimeError("복원 가능한 각도 사진이 부족합니다")
     name = f"{object_id}_{'draft' if kind == 'draft' else 'model'}.glb"
     target = run_dir / name
+    temporary = run_dir / f".{target.stem}.tmp.glb"
     args = shlex.split(settings.reconstruct_command)
     if not args:
         raise RuntimeError("유효하지 않은 복원 명령")
-    # 쉘 사용 금지. 외부 실행은 컨테이너에 설치된 허가된 바이너리만 수행합니다.
-    result = subprocess.run(args + ["--input", str(photos_dir), "--output", str(target),
-                                    "--quality", kind], capture_output=True, text=True, timeout=1800)
-    if result.returncode:
-        raise RuntimeError(f"3D 복원 실패(code {result.returncode}): {result.stderr[-700:]}")
-    validate_glb(target)
+    temporary.unlink(missing_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="spinshot-angles-") as temp:
+            for i, item in enumerate(angles):
+                shutil.copyfile(settings.data_dir / item["relative_path"], Path(temp) / f"{i:04d}.jpg")
+            result = subprocess.run(args + ["--input", temp, "--output", str(temporary),
+                                            "--quality", kind], capture_output=True, text=True, timeout=2400)
+        if result.returncode:
+            detail = result.stderr.strip()
+            if len(detail) > 750:
+                detail = detail[:220] + "\n…\n" + detail[-500:]
+            raise RuntimeError(f"3D 복원 실패(code {result.returncode}): {detail}")
+        validate_glb(temporary)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
     return name
 
 
@@ -199,7 +241,7 @@ def process_one(settings: Settings) -> bool:
             # 최종 결과에만 실제 모델에서 유도한 회전 GIF를 생성합니다.
             if run["kind"] == "final":
                 gif_name = f"{task['object_id']}_spin.gif"
-                gif_from_glb(out / glb, out / gif_name)
+                render_final_gif(out / glb, out / gif_name)
                 names.append(gif_name)
         except Exception as ex:
             # 사진만 존재하면 partial. GLB 성공 후 GIF만 실패한 경우도 partial.
@@ -220,7 +262,7 @@ def worker_loop(settings: Settings | None = None, poll_seconds: int = 3):
     # 워커가 재시작되면 전원 차단으로 중단된 처리 요청을 재시도합니다.
     with connect(settings.data_dir) as c:
         c.execute("UPDATE runs SET status='queued' WHERE status='processing'")
-    print("SpinShot worker ready. 실제 3D는 외부 복원 엔진 연결 시에만 생성됩니다.", flush=True)
+    print("SpinShot worker ready.", flush=True)
     while True:
         if not process_one(settings):
             time.sleep(poll_seconds)

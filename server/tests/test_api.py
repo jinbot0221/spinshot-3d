@@ -201,3 +201,44 @@ def test_photo_exclusion_keeps_old_original_for_snapshots(client):
     assert details["version"] == 2
     assert details["photos"] == []
     assert (s.data_dir / "tasks" / t["id"] / "originals" / f"{pid}.jpg").read_bytes() == b
+
+
+def test_delete_completed_result_preserves_originals_and_other_runs(client, monkeypatch):
+    from spinshot import api
+
+    app, settings = client
+    task = make_task(app)
+    _, photo_id, original = add_photo(app, task)
+    add_photo(app, task, kind="front")
+    add_photo(app, task, kind="top")
+    _, previous = run(app, task, "draft", 3)
+    assert process_one(settings)
+    _, result = run(app, task, "final", 3)
+    path = f"/v1/tasks/{task['id']}/runs"
+    result_path = f"{path}/{result['id']}"
+    file_path = f"{result_path}/files/{task['object_id']}_01_main.jpg"
+    task_dir = settings.data_dir / "tasks" / task["id"]
+    result_dir = task_dir / "runs" / result["id"]
+
+    assert app.delete(result_path).status_code == 401
+    assert app.delete(result_path, headers=auth()).status_code == 409
+    assert process_one(settings)
+    assert app.get(file_path, headers=auth()).status_code == 200
+
+    def deny_cleanup(_directory):
+        raise PermissionError("test filesystem failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api.shutil, "rmtree", deny_cleanup)
+        assert app.delete(result_path, headers=auth()).status_code == 503
+    assert app.get(file_path, headers=auth()).status_code == 404
+    assert result_dir.is_dir()
+
+    for _ in range(2):
+        assert app.delete(result_path, headers=auth()).json() == {"id": result["id"], "status": "deleted"}
+    assert not result_dir.exists()
+    assert (task_dir / "originals" / f"{photo_id}.jpg").read_bytes() == original
+    listed = app.get(path, headers=auth()).json()
+    assert [entry["id"] for entry in listed] == [previous["id"]]
+    assert app.post(path, headers=auth(), json=result).json()["status"] == "deleted"
+    assert process_one(settings) is False

@@ -1,3 +1,29 @@
+# LASTORE SpinShot 3D v1.3.1 검증 기록
+
+## Android APK
+
+- JDK 21, Gradle 9.6 및 Android SDK 37.1로 `:app:assembleDebug`를 통과했습니다.
+- `kr.lastore.spinshot.debug` 버전 `1.3.1-debug`(versionCode 14)이며 최소 Android 10(API 29)입니다. APK 서명 및 ZIP 정렬을 검증했고 서명 인증서는 배포된 v1.3과 일치했습니다.
+- APK의 SHA-256은 `a126cff11db9d0a4115f717f62e65f3a2fc929e29494bb3680df95956d3b0577`입니다.
+- 앱은 일반촬영 한 장과 약 1초 간격의 연속촬영을 지원합니다. 직전 원본을 기록한 뒤 다음 촬영을 진행합니다. 촬영 화면을 벗어나거나 카메라 연결이 끊기면 연속촬영이 멈춥니다.
+- GLB 파서의 JVM 검증에서 재구성으로 만든 59,977개 삼각형과 내장 텍스처를 읽었습니다. 휴대폰 실기의 카메라 및 OpenGL 검증은 남아 있습니다.
+
+## 서버
+
+- Python 통합·설정 테스트 25개와 Kotlin 규칙 검사 35개가 통과했습니다. 일부 파일 삭제 실패 후 재시도, 다른 결과 및 촬영 원본 보존, 완료 전 삭제 거부를 검증했습니다.
+- Windows 서버 업데이트 ZIP을 기존 v1.3 프로젝트에 덮어쓰는 검증에서 기존 `.env`와 `server/runtime` 시험 데이터가 보존됐습니다. 기본 Compose와 Quick Tunnel 오버레이의 구성 검사도 통과했습니다.
+- 실제 Windows Docker Desktop과 직원 휴대폰·Cloudflare 경유 연결은 이 환경에서 직접 검증할 수 없었습니다. [서버 업데이트 및 저장 위치](../server/reconstruction/README.md)
+
+## CPU 3D 복원 검증
+
+- Linux Docker에서 COLMAP 3.10, OpenMVS 2.4.0 및 Blender 4.3.2 CPU 경로를 사용했습니다.
+- 공개 Monstree 촬영 사진 18장의 엔진 검증에서 사진 기반 텍스처를 내장한 15,988개 삼각형 GLB와 500×500px 회전 GIF 18프레임을 생성했습니다. [AliceVision Monstree 데이터](https://github.com/alicevision/dataset_monstree)
+- 공개 Buddha 데이터는 간격을 둔 14장과 연속 20장으로 각각 검사했으나 충분한 카메라 자세를 정합하지 못했습니다. 촬영 각도와 특징점에 따라 부분완료가 발생할 수 있습니다. [Buddha Dataset, Gasparini·Castan·Lanthony](https://doi.org/10.5281/zenodo.1203283)
+- Linux Docker 통합 검증에서 합성 다각도 사진 40장을 API로 업로드하고 최종 생성 요청을 완료했습니다. 59,993개 삼각형과 내장 텍스처를 담은 GLB(4,909,360바이트)와 서로 다른 회전 프레임 18개의 500×500px GIF(353,528바이트)를 다운로드해 열었습니다.
+- 완료 결과의 삭제 요청을 두 번 보내도 결과가 다시 생성되지 않았습니다. 삭제 직후 다운로드는 HTTP 404였고, 촬영 원본 40장의 SHA-256은 모두 유지됐습니다.
+
+---
+
 # LASTORE SpinShot 3D v1.3 빌드 및 테스트 보고서
 
 검증 대상은 사용자가 첨부한 v1.3 ZIP입니다. Android의 Kotlin·Compose·CameraX·Room·WorkManager 구조와 Windows의 API/worker Compose 파일, 루프백 포트, Cloudflare Quick Tunnel 오버레이를 유지했습니다.

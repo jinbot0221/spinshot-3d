@@ -82,6 +82,10 @@ class ApiClient(private val settings: ServerConfig) {
         readJson(buildRequest("/v1/tasks/$taskId/runs").post(jsonBody(data)).build())
     }
 
+    fun deleteRun(taskId: String, runId: String) {
+        readJson(buildRequest("/v1/tasks/$taskId/runs/$runId").delete().build())
+    }
+
     fun runs(taskId: String): List<RunInfo> {
         val response = http.newCall(buildRequest("/v1/tasks/$taskId/runs").get().build()).execute().use { r ->
             val text = r.body?.string().orEmpty()

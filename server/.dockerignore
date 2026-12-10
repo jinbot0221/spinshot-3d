@@ -4,4 +4,6 @@ runtime/
 __pycache__/
 .pytest_cache/
 tests/
-reconstruction/
+reconstruction/*
+!reconstruction/reconstruct.py
+!reconstruction/render_turntable.py
