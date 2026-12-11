@@ -28,7 +28,7 @@
 
 ## 배경 분리 모델
 
-Android 앱과 Docker 워커는 U²-Net 소형 모델 `u2netp.onnx`를 사용합니다. 모델의 SHA-256은 `309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8`입니다. Apache 2.0 라이선스와 ONNX Runtime 라이선스는 Android `assets`에 포함했습니다. [U²-Net 원본 프로젝트](https://github.com/xuebinqin/U-2-Net) · [ONNX 모델 파일](https://github.com/danielgatis/rembg/releases/tag/v0.0.0)
+Docker 워커가 U²-Net 소형 모델 `u2netp.onnx`를 사용해 결과 JPG의 배경을 분리합니다. 모델의 SHA-256은 `309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8`입니다. [U²-Net 원본 프로젝트](https://github.com/xuebinqin/U-2-Net) · [ONNX 모델 파일](https://github.com/danielgatis/rembg/releases/tag/v0.0.0) · [Apache 2.0 라이선스](https://github.com/xuebinqin/U-2-Net/blob/master/LICENSE)
 
 ## 사용자 지정 복원 프로그램
 

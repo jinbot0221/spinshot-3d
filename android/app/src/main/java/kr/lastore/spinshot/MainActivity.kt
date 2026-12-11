@@ -3,8 +3,8 @@ package kr.lastore.spinshot
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Bundle
-import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
@@ -15,8 +15,6 @@ import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,6 +52,7 @@ import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -88,7 +87,7 @@ private fun SpinApp(vm: SpinViewModel = viewModel()) {
     val awaitingRun by vm.awaitingRun.collectAsStateWithLifecycle()
     val busy by vm.loading.collectAsStateWithLifecycle()
     val notice by vm.message.collectAsStateWithLifecycle()
-    val glb by vm.glbFile.collectAsStateWithLifecycle()
+    val model by vm.modelPreview.collectAsStateWithLifecycle()
     val task = tasks.firstOrNull { it.id == currentTaskId }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(notice) {
@@ -104,7 +103,11 @@ private fun SpinApp(vm: SpinViewModel = viewModel()) {
         }
     }
     BackHandler(enabled = page != "A01") {
-        if (page == "A03_PHOTOS") vm.show("A03") else vm.back()
+        when (page) {
+            "A03_PHOTOS" -> vm.show("A03")
+            "A05_MODEL" -> vm.returnFromModel()
+            else -> vm.back()
+        }
     }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -117,6 +120,9 @@ private fun SpinApp(vm: SpinViewModel = viewModel()) {
                 } },
                 navigationIcon = {
                     if (page == "A03_PHOTOS") TextButton(onClick = { vm.show("A03") }) { Text("〈 촬영") }
+                    else if (page == "A05_MODEL") TextButton(onClick = vm::returnFromModel) {
+                        Text(if (model?.isDraft == true) "〈 초안" else "〈 결과")
+                    }
                     else if (page != "A01") TextButton(onClick = vm::back) { Text("〈 목록") }
                 },
                 actions = {
@@ -132,12 +138,12 @@ private fun SpinApp(vm: SpinViewModel = viewModel()) {
                 "A03" -> if (task == null) CenterMessage("작업을 선택해 주세요") else CaptureScreen(vm, task, photos)
                 "A03_PHOTOS" -> if (task == null) CenterMessage("작업을 선택해 주세요") else CapturePhotosScreen(vm, task, photos)
                 "A03_DRAFT" -> if (task == null) CenterMessage("작업을 선택해 주세요")
-                    else DraftScreen(vm, generationDisplay("draft", task, runs, awaitingRun))
+                    else DraftScreen(vm, task.id, generationDisplay("draft", task, runs, awaitingRun))
                 "A04" -> if (task == null) CenterMessage("작업을 선택해 주세요")
                     else ProcessingScreen(vm, task, generationDisplay("final", task, runs, awaitingRun))
                 "A05" -> if (task == null) CenterMessage("작업을 선택해 주세요")
-                    else ResultScreen(vm, runs, generationDisplay("final", task, runs, awaitingRun).notice)
-                "A05_MODEL" -> ModelScreen(glb, vm)
+                    else ResultScreen(vm, task.id, runs, generationDisplay("final", task, runs, awaitingRun).notice)
+                "A05_MODEL" -> ModelScreen(model, vm::returnFromModel)
                 "A06" -> SaveScreen(vm, runs)
                 "SETTINGS" -> SettingsScreen(vm)
                 else -> CenterMessage("화면을 찾지 못했습니다")
@@ -267,7 +273,6 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
     var continuousMode by remember(task.id) { mutableStateOf(false) }
     var continuousRunning by remember(task.id) { mutableStateOf(false) }
     var inFlight by remember(task.id) { mutableStateOf(false) }
-    var showWhite by remember(task.id) { mutableStateOf(true) }
     var showFramingGuide by rememberSaveable(task.id) { mutableStateOf(true) }
     var showCaptureGuide by rememberSaveable(task.id) { mutableStateOf(false) }
     val context = LocalContext.current
@@ -279,9 +284,6 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
     val controller = remember(context) {
         LifecycleCameraController(context).apply {
             setEnabledUseCases(CameraController.IMAGE_CAPTURE)
-            imageAnalysisResolutionSelector = ResolutionSelector.Builder().setResolutionStrategy(
-                ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
-            ).build()
         }
     }
     val preview = remember(controller) {
@@ -294,11 +296,9 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
     val lifecycle = LocalLifecycleOwner.current
     val lifecycleState by lifecycle.lifecycle.currentStateFlow.collectAsState()
     var streaming by remember(preview) { mutableStateOf(false) }
-    var hasStreamed by remember(preview, permission) { mutableStateOf(false) }
     DisposableEffect(permission, lifecycle, controller) {
         val observer = Observer<PreviewView.StreamState> { state ->
             streaming = state == PreviewView.StreamState.STREAMING
-            if (streaming) hasStreamed = true
         }
         if (permission) {
             preview.previewStreamState.observe(lifecycle, observer)
@@ -311,8 +311,6 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
         }
     }
     val cameraReady = permission && streaming && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-    val whitePreview = liveWhitePreview(controller, permission && showWhite && hasStreamed &&
-        lifecycleState.isAtLeast(Lifecycle.State.RESUMED))
     fun captureFailure(error: Throwable) {
         inFlight = false
         continuousRunning = false
@@ -385,19 +383,11 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
             }
         }
         if (permission) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = showWhite, enabled = !captureInProgress, onClick = { showWhite = !showWhite },
-                    label = { Text("흰 배경 미리보기") })
-                FilterChip(selected = showFramingGuide, onClick = { showFramingGuide = !showFramingGuide },
-                    label = { Text("구도 가이드") })
-            }
+            FilterChip(selected = showFramingGuide, onClick = { showFramingGuide = !showFramingGuide },
+                label = { Text("구도 가이드") })
             Box(Modifier.fillMaxWidth().height(330.dp).background(Dark, RoundedCornerShape(14.dp))) {
                 AndroidView(factory={ preview },
                     modifier=Modifier.fillMaxSize())
-                whitePreview.frame?.let { frame ->
-                    Image(frame.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize())
-                }
                 if (cameraReady && showFramingGuide) {
                     CaptureFramingGuide(Modifier.matchParentSize(), accent = Orange)
                 }
@@ -416,10 +406,6 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
                         else -> "사진 촬영"
                     })
                 }
-            }
-            if (showWhite && cameraReady && whitePreview.frame == null) {
-                Text(if (whitePreview.unavailable) "이 기기에서 흰 배경 미리보기를 사용할 수 없습니다."
-                    else "상품 하나를 화면 가운데에 두면 흰 배경으로 표시합니다.", color = Color.Gray, fontSize = 12.sp)
             }
         } else {
             SoftCard {
@@ -542,7 +528,7 @@ private fun GenerationNotice(notice: String) {
 }
 
 @Composable
-private fun DraftScreen(vm: SpinViewModel, generation: GenerationDisplay) {
+private fun DraftScreen(vm: SpinViewModel, taskId: String, generation: GenerationDisplay) {
     val draft = generation.run
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement=Arrangement.spacedBy(14.dp)) {
         ScreenTitle("A03 · 촬영 중 초안", "촬영 도중 3D를 확인해요", "초안 생성 중에도 다른 화면에서 추가 촬영할 수 있습니다.")
@@ -551,9 +537,14 @@ private fun DraftScreen(vm: SpinViewModel, generation: GenerationDisplay) {
             else Text(draft?.let { Rules.displayStatus(it.status) } ?: "초안 요청 전", fontWeight = FontWeight.Bold)
             Text("서버 반영 사진 버전: ${draft?.sourceVersion ?: "-"}", fontSize=12.sp, color=Color.Gray)
             if (draft?.error?.isNotBlank() == true) Text(draft.error, color=Color(0xFFB15A1B), fontSize=12.sp)
-            if (draft?.status == "partial") Text("사진 미리보기만 생성됐습니다. 실제 3D 초안으로 오해하지 마세요.", fontSize=12.sp)
-            if (draft != null) draft.artifacts.filter { it.endsWith(".glb") }.forEach { name ->
-                OrangeButton("실제 3D 초안 회전 · 확대", click={vm.previewModel(draft,name)})
+            if (draft != null && draft.status in setOf("ready", "partial")) {
+                if ("photo_preview.jpg" in draft.artifacts) {
+                    Text("초안 상품 사진", fontWeight = FontWeight.SemiBold)
+                    ResultJpg(vm, taskId, draft, "photo_preview.jpg", "초안 상품 사진")
+                }
+                draft.artifacts.firstOrNull { it.endsWith(".glb") }?.let { name ->
+                    OrangeButton("3D 초안 보기", click = { vm.previewModel(draft, name) })
+                }
             }
         }
         OrangeButton("촬영 계속", click={vm.show("A03")})
@@ -591,7 +582,7 @@ private fun ProcessingScreen(vm: SpinViewModel, task: TaskEntity, generation: Ge
 }
 
 @Composable
-private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>, generationNotice: String?) {
+private fun ResultScreen(vm: SpinViewModel, taskId: String, runs: List<RunInfo>, generationNotice: String?) {
     val selectedId by vm.selectedRunId.collectAsStateWithLifecycle()
     val deletingId by vm.deletingRunId.collectAsStateWithLifecycle()
     val choices = runs.filter { it.kind == "final" && it.status in setOf("ready", "partial", "deleting") }
@@ -634,6 +625,10 @@ private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>, generationNotic
                     fontWeight=FontWeight.Bold,color=Orange)
                 if (final.error.isNotBlank()) Text(final.error,color=Color(0xFFB15A1B),fontSize=12.sp)
                 Text("촬영 집합 버전 ${final.sourceVersion}",fontSize=12.sp,color=Color.Gray)
+                if (canOpenFiles) final.artifacts.firstOrNull { it.endsWith("_01_main.jpg") }?.let { name ->
+                    Text("대표 상품 사진", fontWeight = FontWeight.SemiBold)
+                    ResultJpg(vm, taskId, final, name, "최종 대표 상품 사진")
+                }
                 if (canOpenFiles) final.artifacts.forEach { name ->
                     val isModel=name.endsWith(".glb")
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -656,18 +651,43 @@ private fun ResultScreen(vm: SpinViewModel, runs: List<RunInfo>, generationNotic
 }
 
 @Composable
-private fun ModelScreen(path: String?, vm: SpinViewModel) {
-    Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        ScreenTitle("A05 · 실제 GLB", "3D 모델 회전 · 확대", "드래그=회전 / 두 손가락=확대. 원본 사진과 색·형태·흠집을 비교하세요.")
-        if (path == null) CenterMessage("다운로드된 GLB가 없습니다")
+private fun ResultJpg(vm: SpinViewModel, taskId: String, run: RunInfo, name: String, description: String) {
+    key(taskId, run.id, name) {
+        var attempt by remember { mutableIntStateOf(0) }
+        val preview by produceState<Result<Bitmap>?>(null, attempt) {
+            value = null
+            value = try {
+                Result.success(vm.loadResultJpg(taskId, run, name))
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Result.failure(ex)
+            }
+        }
+        val image = preview?.getOrNull()
+        when {
+            image != null -> Image(image.asImageBitmap(), contentDescription = description,
+                contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(235.dp).background(Color.White))
+            preview == null -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            else -> TextButton(onClick = { attempt++ }) { Text("사진 미리보기 다시 불러오기") }
+        }
+    }
+}
+
+@Composable
+private fun ModelScreen(preview: ModelPreview?, onBack: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Color.White).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        ScreenTitle(if (preview?.isDraft == true) "3D 초안" else "완성 3D 모델", "3D 모델 회전 · 확대",
+            "한 손가락으로 돌리고 두 손가락으로 확대하세요.")
+        if (preview == null) Text("다운로드된 GLB가 없습니다")
         else {
-            val result = remember(path) { runCatching { GlbReader.load(File(path)) } }
+            val result = remember(preview.path) { runCatching { GlbReader.load(File(preview.path)) } }
             if (result.isSuccess) {
                 AndroidView(factory={ GlbSurface(it,result.getOrThrow()) }, modifier=Modifier.fillMaxWidth().height(390.dp))
                 Text("기본 GLB 메시·텍스처 뷰어: 일부 고급 PBR·애니메이션·외부 텍스처는 미지원",fontSize=11.sp,color=Color.Gray)
             } else Text("GLB 미리보기 실패: ${result.exceptionOrNull()?.message}",color=Color.Red)
         }
-        OrangeButton("결과 목록으로",click={vm.show("A05")})
+        OrangeButton(if (preview?.isDraft == true) "초안으로 돌아가기" else "결과 검수로 돌아가기", click = onBack)
     }
 }
 

@@ -2,6 +2,7 @@ package kr.lastore.spinshot
 
 import android.app.Application
 import android.content.ContentValues
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -18,9 +19,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 data class GenerationRequest(val taskId: String, val kind: String, val runId: String)
+data class ModelPreview(val runId: String, val path: String, val isDraft: Boolean)
 
 /** A01~A06 화면을 관장하는 ViewModel. UI에서 DB·네트워크를 직접 호출하지 않습니다. */
 class SpinViewModel(app: Application) : AndroidViewModel(app) {
@@ -38,7 +41,7 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
     val page = MutableStateFlow("A01")
     val message = MutableStateFlow("")
     val loading = MutableStateFlow(false)
-    val glbFile = MutableStateFlow<String?>(null)
+    val modelPreview = MutableStateFlow<ModelPreview?>(null)
     private var observer: Job? = null
     private var runRefresh: Job? = null
     private var runsRevision = 0
@@ -61,7 +64,7 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
         observer = viewModelScope.launch {
             dao.observePhotos(taskId).collectLatest { photos.value = it }
         }
-        glbFile.value = null
+        modelPreview.value = null
         runs.value = emptyList()
         selectedRunId.value = ""
         runsRevision++
@@ -210,7 +213,7 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
                     observer?.cancel()
                     selectedTaskId.value = ""
                     selectedRunId.value = ""
-                    glbFile.value = null
+                    modelPreview.value = null
                     if (awaitingRun.value?.taskId == taskId) awaitingRun.value = null
                     runs.value = emptyList()
                     photos.value = emptyList()
@@ -241,7 +244,7 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
                     runsRevision++
                     runs.value = runs.value.filterNot { it.id == run.id }
                     if (selectedRunId.value == run.id) selectedRunId.value = ""
-                    if (glbFile.value?.let { File(it).parentFile?.name } == run.id) glbFile.value = null
+                    if (modelPreview.value?.runId == run.id) modelPreview.value = null
                     message("서버 결과를 삭제했습니다")
                     refreshRuns()
                 }
@@ -287,9 +290,26 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    suspend fun loadResultJpg(taskId: String, run: RunInfo, name: String): Bitmap = withContext(Dispatchers.IO) {
+        require(name.endsWith(".jpg") && name in run.artifacts)
+        val file = File.createTempFile("result-", ".jpg", getApplication<Application>().cacheDir)
+        try {
+            api.download(taskId, run.id, name, file)
+            PhotoUtils.thumbnail(file.absolutePath, maximum = 500) ?: throw IOException("상품 사진을 읽을 수 없습니다")
+        } finally {
+            file.delete()
+        }
+    }
+
+    fun returnFromModel() {
+        show(if (modelPreview.value?.isDraft == true) "A03_DRAFT" else "A05")
+        modelPreview.value = null
+    }
+
     /** GLB는 인증 다운로드 후 앱 cache 폴더에 저장하고 Native 뷰어로 표시합니다. */
     fun previewModel(run: RunInfo, filename: String) {
         val id = selectedTaskId.value
+        val origin = page.value
         viewModelScope.launch {
             loading.value = true
             try {
@@ -297,9 +317,9 @@ class SpinViewModel(app: Application) : AndroidViewModel(app) {
                     api.download(id, run.id, filename, File(getApplication<Application>().cacheDir,
                         "models/${run.id}/$filename"))
                 }
-                if (selectedTaskId.value == id && deletingRunId.value != run.id &&
+                if (selectedTaskId.value == id && page.value == origin && deletingRunId.value != run.id &&
                     runs.value.any { it.id == run.id && it.status in setOf("ready", "partial") }) {
-                    glbFile.value = result.absolutePath
+                    modelPreview.value = ModelPreview(run.id, result.absolutePath, isDraft = run.kind == "draft")
                     show("A05_MODEL")
                 }
             } catch (ex: Exception) { message("GLB 열기 실패: ${ex.message}") }

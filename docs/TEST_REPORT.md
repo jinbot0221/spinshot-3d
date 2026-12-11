@@ -1,3 +1,17 @@
+# LASTORE SpinShot 3D v1.3.4 검증 기록
+
+Cloud Linux에서 `:app:assembleDebug`를 통과했습니다. APK 패키지는 `kr.lastore.spinshot.debug`, 버전은 `1.3.4-debug`(versionCode 17), 최소 Android 10입니다. v2 서명과 ZIP 정렬을 검사했고 v1.3.3 APK와 서명 인증서가 일치했습니다. 두 가이드 PNG가 패키징된 뒤에도 원본 그림과 픽셀이 일치했습니다. APK SHA-256은 `040bfe749b82b4db123c60ac538c8f0d1e8a4e19508f00aaf2941b397362446b`입니다.
+
+## 결과 화면과 촬영 그림
+
+- 촬영 화면은 CameraX 미리보기와 구도 가이드를 표시합니다. 앱의 3D 초안과 최종 모델 뷰어는 흰색으로 화면을 채운 뒤 GLB 메시를 그립니다. GLB에 이미 복원된 표면은 모델의 일부로 표시됩니다.
+- 3D 초안 화면은 `photo_preview.jpg`, 결과 검수 화면은 대표 JPG를 인증 경로로 읽어 표시합니다. 그림 안내는 **촬영 방법**에서 기본 높이와 위쪽 사선의 휴대폰 위치와 이동 경로를 보여 줍니다.
+- 서버 테스트 28개를 통과했습니다. 모델을 실제 실행해 테스트 원본으로 초안과 최종 JPG를 각각 만들었고 배경 픽셀, 상품 영역 색상 및 원본 보존을 확인했습니다. v1.3.2 워커에서 만든 회전 GIF의 18개 프레임도 흰 배경을 확인했습니다.
+- 로컬 HTTPS 프록시를 통해 인증, JPEG 업로드·재전송, 흰 배경 초안 JPG 다운로드를 확인했습니다.
+- 실제 휴대폰에서 촬영 가이드의 표시와 GLB 회전, 회사 Cloudflare 주소를 경유하는 결과 JPG 로딩은 현장 검증 범위입니다.
+
+---
+
 # LASTORE SpinShot 3D v1.3.3 검증 기록
 
 - Cloud Linux에서 `:app:assembleDebug`가 성공했습니다. `kr.lastore.spinshot.debug` 버전 `1.3.3-debug`(versionCode 16), 최소 Android 10(API 29)입니다. APK v2 서명과 ZIP 정렬을 검증했고 v1.3.2 배포본과 서명 인증서가 일치했습니다.

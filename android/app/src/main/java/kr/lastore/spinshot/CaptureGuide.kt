@@ -1,8 +1,12 @@
 package kr.lastore.spinshot
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -14,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -73,8 +78,18 @@ internal fun CaptureGuideDialog(onDismiss: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 GuideStep("촬영 준비", "조명이 고르게 닿는 곳에 상품을 고정하세요. 상품 전체가 구도 가이드에 여유 있게 들어오도록 맞추세요.")
-                GuideStep("기본 높이 한 바퀴", "기본 높이를 선택하고, 같은 거리에서 조금씩 옆으로 이동하며 약 ${Rules.DRAFT_SUGGESTION}장을 찍으세요. 바로 앞 사진과 상품 모습이 절반 이상 겹치도록 찍으면 3D 복원에 도움이 됩니다.")
-                GuideStep("위쪽 사선 한 바퀴", "위쪽 사선을 선택하고 상품을 30~45° 내려다보며 한 바퀴 더 찍으세요. 초안은 ${Rules.DRAFT_SUGGESTION}장부터 요청할 수 있고, 최종 복원은 총 ${Rules.FINAL_SUGGESTION}~60장을 권장합니다.")
+                GuideStep(
+                    "기본 높이 한 바퀴",
+                    "같은 높이와 거리에서 한 걸음씩 이동하며 약 ${Rules.DRAFT_SUGGESTION}장을 찍으세요. 앞 사진과 상품 모습이 절반 이상 겹치게 찍습니다.",
+                    R.drawable.capture_guide_level,
+                    "상품과 휴대폰을 같은 높이에 두고 상품 주변을 한 바퀴 도는 그림",
+                )
+                GuideStep(
+                    "위쪽 사선 한 바퀴",
+                    "휴대폰을 높여 상품을 30~45° 내려다보며 한 바퀴 더 찍으세요. 최종 복원에는 총 ${Rules.FINAL_SUGGESTION}~60장을 권장합니다.",
+                    R.drawable.capture_guide_upper,
+                    "휴대폰을 높여 상품을 비스듬히 내려다보면서 한 바퀴 도는 그림",
+                )
                 GuideStep("상세 사진", "대표·정면·옆면·후면·윗면은 해당 분류로 찍으세요. 흠집이나 구성품은 따로 가까이 담아 두세요.")
             }
         },
@@ -83,9 +98,13 @@ internal fun CaptureGuideDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun GuideStep(heading: String, guidance: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+private fun GuideStep(heading: String, guidance: String, @DrawableRes illustration: Int? = null, description: String? = null) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(heading, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        if (illustration != null) {
+            Image(painterResource(illustration), contentDescription = description,
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        }
         Text(guidance, style = MaterialTheme.typography.bodyMedium)
     }
 }

@@ -183,7 +183,7 @@ private class MeshRenderer(private val meshes: List<MeshData>) : GLSurfaceView.R
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        GLES30.glClearColor(0.97f, 0.97f, 0.98f, 1f)
+        GLES30.glClearColor(1f, 1f, 1f, 1f)
         val vertex = """#version 300 es
             layout(location=0) in vec3 aPosition;
             layout(location=1) in vec2 aUV;
