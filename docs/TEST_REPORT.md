@@ -1,3 +1,12 @@
+# LASTORE SpinShot 3D v1.3.3 검증 기록
+
+- Cloud Linux에서 `:app:assembleDebug`가 성공했습니다. `kr.lastore.spinshot.debug` 버전 `1.3.3-debug`(versionCode 16), 최소 Android 10(API 29)입니다. APK v2 서명과 ZIP 정렬을 검증했고 v1.3.2 배포본과 서명 인증서가 일치했습니다.
+- APK의 SHA-256은 `5442578565bcaa77ca308e76c356777d0b6debaaaf9ac028cffe922165fa9017`입니다.
+- Kotlin 규칙 39개를 검사했습니다. 10개 사진 분류에서 서로 다른 촬영 팁을 확인했고, 기본 높이에서는 겹치는 사진, 위쪽 사선에서는 30~45° 촬영을 안내합니다.
+- Compose가 일반촬영과 연속촬영의 카메라 미리보기 위에 격자와 구도 프레임을 그립니다. CameraX는 별도로 원본 JPEG를 저장합니다. 구도 가이드 전환과 흰 배경 미리보기 위의 실제 표시는 Android 휴대폰 검증 범위입니다.
+
+---
+
 # LASTORE SpinShot 3D v1.3.2 검증 기록
 
 ## Android APK 및 기존 데이터

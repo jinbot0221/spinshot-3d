@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -111,7 +112,7 @@ private fun SpinApp(vm: SpinViewModel = viewModel()) {
             TopAppBar(
                 title = { Column {
                     Text("LASTORE  SpinShot 3D", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text(if (page == "A01") "상품 3D 촬영 · 직원용 v1.3.2" else task?.objectId ?: "촬영 작업",
+                    Text(if (page == "A01") "상품 3D 촬영 · 직원용 v${BuildConfig.VERSION_NAME.removeSuffix("-debug")}" else task?.objectId ?: "촬영 작업",
                         fontSize = 11.sp, color = Color.Gray)
                 } },
                 navigationIcon = {
@@ -267,6 +268,8 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
     var continuousRunning by remember(task.id) { mutableStateOf(false) }
     var inFlight by remember(task.id) { mutableStateOf(false) }
     var showWhite by remember(task.id) { mutableStateOf(true) }
+    var showFramingGuide by rememberSaveable(task.id) { mutableStateOf(true) }
+    var showCaptureGuide by rememberSaveable(task.id) { mutableStateOf(false) }
     val context = LocalContext.current
     var permission by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permission = it }
@@ -356,13 +359,16 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
         }
     }
     val captureInProgress = continuousRunning || inFlight
+    if (showCaptureGuide) CaptureGuideDialog(onDismiss = { showCaptureGuide = false })
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        ScreenTitle("A03 · 안내 촬영", "상품을 돌면서 촬영해요", "상품은 고정하고 휴대폰을 이동하세요 · 최근 사진 ${photos.size}장")
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        ScreenTitle("A03 · 안내 촬영", "상품을 돌면서 촬영해요", "상품은 고정하고 휴대폰을 이동하세요.")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             FilterChip(selected = false, enabled = !captureInProgress,
                 onClick = { vm.show("A03_PHOTOS") }, label = { Text("사진 관리 (${photos.size})") })
             FilterChip(selected=false, onClick={vm.show("A03_DRAFT")}, label={Text("3D 초안")})
+            TextButton(enabled = !captureInProgress, onClick = { showCaptureGuide = true }) { Text("촬영 방법") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !continuousMode, onClick = {
@@ -379,14 +385,21 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
             }
         }
         if (permission) {
-            FilterChip(selected = showWhite, enabled = !captureInProgress, onClick = { showWhite = !showWhite },
-                label = { Text("흰 배경 미리보기") })
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = showWhite, enabled = !captureInProgress, onClick = { showWhite = !showWhite },
+                    label = { Text("흰 배경 미리보기") })
+                FilterChip(selected = showFramingGuide, onClick = { showFramingGuide = !showFramingGuide },
+                    label = { Text("구도 가이드") })
+            }
             Box(Modifier.fillMaxWidth().height(330.dp).background(Dark, RoundedCornerShape(14.dp))) {
                 AndroidView(factory={ preview },
                     modifier=Modifier.fillMaxSize())
                 whitePreview.frame?.let { frame ->
                     Image(frame.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize())
+                }
+                if (cameraReady && showFramingGuide) {
+                    CaptureFramingGuide(Modifier.matchParentSize(), accent = Orange)
                 }
                 Text("${photos.size} / 60장 · ${kinds.firstOrNull{it.first==kind}?.second}",
                     color=Color.White, fontSize=12.sp, modifier=Modifier.align(Alignment.TopEnd)
@@ -415,13 +428,14 @@ private fun CaptureScreen(vm: SpinViewModel, task: TaskEntity, photos: List<Phot
                 OrangeButton("카메라 권한 요청", click={ requestPermission.launch(Manifest.permission.CAMERA) })
             }
         }
+        Text(captureAngleHint(kind), color = Dark, fontSize = 13.sp, lineHeight = 19.sp)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick={selectPhoto.launch("image/*")}, enabled = !captureInProgress,
                 modifier=Modifier.weight(1f)) { Text("사진 가져오기") }
             OutlinedButton(onClick=vm::retakeLast, enabled=photos.isNotEmpty() && !captureInProgress, modifier=Modifier.weight(1f)) { Text("최근 컷 제외") }
         }
         LinearProgressIndicator(progress={ (photos.size / 60f).coerceIn(0f,1f) }, modifier=Modifier.fillMaxWidth(), color=Orange)
-        Text("기본 높이 한 바퀴(약 20장) 후 초안 생성 · 최종은 40~60장 촬영 권장", fontSize=11.sp, color=Color.Gray)
+        Text("초안 ${Rules.DRAFT_SUGGESTION}장 · 최종 ${Rules.FINAL_SUGGESTION}~60장 권장", fontSize=11.sp, color=Color.Gray)
         if (photos.isNotEmpty()) {
             Text("최근 촬영 사진", fontWeight=FontWeight.Bold)
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {

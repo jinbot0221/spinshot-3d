@@ -1,13 +1,14 @@
-# LASTORE SpinShot 3D v1.3.2 · Cloudflare Quick Tunnel + Windows Docker + Android
+# LASTORE SpinShot 3D v1.3.3 · Cloudflare Quick Tunnel + Windows Docker + Android
 
 > **2026-12-10 외부 접속 시험 패키지:** 직원 휴대폰은 추가 VPN/Tailscale 없이 Android APK 한 개에서 HTTPS를 이용해 회사 Windows Docker 서버로 연결합니다. Android Debug APK의 빌드·서명 결과와 지원 버전은 [테스트 보고서](docs/TEST_REPORT.md)에서 확인할 수 있습니다.
 
 ## 기존 v1.3 서버 업데이트
 
-서버 업데이트 ZIP을 기존 프로젝트 폴더에 덮어쓴 뒤 `START_ALL_QUICK.bat`을 실행합니다. 내장 CPU 복원 워커가 빌드되고 기존 토큰과 촬영 원본을 그대로 사용합니다. Android v1.3.2 APK는 기존 앱 위에 설치합니다. [서버 복원 및 저장 위치](server/reconstruction/README.md)
+서버 업데이트 ZIP v1.3.2를 기존 프로젝트 폴더에 덮어쓴 뒤 `START_ALL_QUICK.bat`을 실행합니다. 내장 CPU 복원 워커가 기존 토큰과 촬영 원본을 읽어 실행합니다. Android v1.3.3 APK는 기존 앱 위에 설치합니다. [서버 복원 및 저장 위치](server/reconstruction/README.md)
 
-## v1.3.2 앱 사용법
+## 앱 사용법
 
+- 촬영 화면의 **구도 가이드**로 상품 전체를 가운데에 맞출 수 있습니다. 각도 분류를 고르면 미리보기 아래에 해당 각도의 촬영 팁이 표시됩니다. **촬영 방법**에서 기본 높이와 위쪽 사선 촬영 순서를 확인할 수 있습니다.
 - **흰 배경 미리보기**는 촬영 화면에서 기본으로 켜집니다. 상품 하나를 화면 가운데에 두면 휴대폰에서 배경을 분리해 표시합니다. 촬영 JPEG는 원본을 보관하며 생성된 대표·각도 JPG에 흰 배경을 적용합니다.
 - **사진 관리**에서 여러 장을 골라 삭제하거나 현재 작업의 모든 촬영 사진을 삭제할 수 있습니다. 생성에 사용된 서버 원본은 해당 결과를 위해 보관합니다.
 - **작업 목록 → 상품 삭제**에서 해당 작업 등록, 촬영 원본과 서버 결과를 함께 삭제합니다. **결과 검수 → 서버 결과 삭제**는 선택한 버전의 결과만 삭제합니다.
