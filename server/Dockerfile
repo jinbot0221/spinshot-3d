@@ -27,14 +27,18 @@ RUN python -m zipfile -e /tmp/openmvs.zip /tmp/openmvs \
     && install -D -m 755 /tmp/openmvs/InterfaceCOLMAP /opt/openmvs/bin/InterfaceCOLMAP \
     && install -m 755 /tmp/openmvs/DensifyPointCloud /tmp/openmvs/ReconstructMesh /tmp/openmvs/TextureMesh /opt/openmvs/bin/
 
+FROM scratch AS worker_sources
+COPY --chmod=0755 reconstruction/reconstruct.py reconstruction/render_turntable.py /opt/spinshot/
+COPY spinshot /app/spinshot
+
 FROM reconstruction AS worker
 COPY --from=openmvs /opt/openmvs/bin/ /usr/local/bin/
 RUN python -m pip install --no-cache-dir onnxruntime==1.23.2
 RUN install -d -m 0755 /opt/spinshot
 ADD --chmod=0644 --checksum=sha256:309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8 \
     https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx /opt/spinshot/u2netp.onnx
-COPY --chmod=0644 reconstruction/reconstruct.py reconstruction/render_turntable.py /opt/spinshot/
-COPY spinshot /app/spinshot
+COPY --from=worker_sources / /
+ENV PYTHONPATH=/app
 
 FROM base AS api
 COPY spinshot /app/spinshot

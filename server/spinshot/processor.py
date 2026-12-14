@@ -181,7 +181,7 @@ def render_final_gif(model: Path, output: Path):
 
 
 def reconstruct(settings: Settings, kind: str, inputs: list[dict], run_dir: Path,
-                object_id: str) -> str:
+                object_id: str) -> tuple[str, str]:
     """독립 3D 복원 도구를 호출. 설정이 없다면 성공했다고 가장하지 않습니다."""
     if not settings.reconstruct_command:
         raise RuntimeError("3D 복원 엔진 미설정: SPINSHOT_RECON_COMMAND 필요 (실물 JPG만 생성됨)")
@@ -210,7 +210,10 @@ def reconstruct(settings: Settings, kind: str, inputs: list[dict], run_dir: Path
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
-    return name
+    notice = ""
+    if "SPINSHOT_FOREGROUND_UNCERTAIN" in result.stdout.splitlines():
+        notice = "상품과 배경을 구분하기 어려워 복원된 표면을 그대로 사용했습니다. 바닥과 주변을 확인해 주세요."
+    return name, notice
 
 
 def claim_next(settings: Settings):
@@ -235,11 +238,12 @@ def process_one(settings: Settings) -> bool:
     out.mkdir(parents=True, exist_ok=True)
     names = []
     error = ""
+    notice = ""
     try:
         photos = json.loads(run["photo_snapshot"])
         names = prepare_jpgs(photos, settings.data_dir, out, task["object_id"], run["kind"] == "draft")
         try:
-            glb = reconstruct(settings, run["kind"], photos, out, task["object_id"])
+            glb, notice = reconstruct(settings, run["kind"], photos, out, task["object_id"])
             names.append(glb)
             # 최종 결과에만 실제 모델에서 유도한 회전 GIF를 생성합니다.
             if run["kind"] == "final":
@@ -255,7 +259,7 @@ def process_one(settings: Settings) -> bool:
     # 별도의 결과 디렉터리 사용: 이전/이후 작업의 산출물이 섞이지 않습니다.
     with connect(settings.data_dir) as c:
         c.execute("UPDATE runs SET status=?,error=?,artifacts_json=?,finished_at=CURRENT_TIMESTAMP WHERE id=?",
-                  (status, error, json.dumps(names, ensure_ascii=False), rid))
+                  (status, (error or notice), json.dumps(names, ensure_ascii=False), rid))
     return True
 
 

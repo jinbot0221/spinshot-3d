@@ -1,10 +1,16 @@
-# LASTORE SpinShot 3D v1.3.4 · Cloudflare Quick Tunnel + Windows Docker + Android
+# LASTORE SpinShot 3D · 서버 v1.3.5 · Android v1.3.4 · Cloudflare Quick Tunnel
 
 > **2026-12-10 외부 접속 시험 패키지:** 직원 휴대폰은 추가 VPN/Tailscale 없이 Android APK 한 개에서 HTTPS를 이용해 회사 Windows Docker 서버로 연결합니다. Android Debug APK의 빌드·서명 결과와 지원 버전은 [테스트 보고서](docs/TEST_REPORT.md)에서 확인할 수 있습니다.
 
 ## 기존 v1.3 서버 업데이트
 
-서버 업데이트 ZIP v1.3.2를 기존 프로젝트 폴더에 덮어쓴 뒤 `START_ALL_QUICK.bat`을 실행합니다. 내장 CPU 복원 워커가 기존 토큰과 촬영 원본을 읽어 실행합니다. Android v1.3.4 APK는 기존 앱 위에 설치합니다. [서버 복원 및 저장 위치](server/reconstruction/README.md)
+1. 진행 중인 생성이 끝나면 [서버 업데이트 ZIP v1.3.5](deliverables/LASTORE_SpinShot3D_v1.3.5-server-update.zip)을 풀어 안에 있는 `server` 폴더를 기존 프로젝트의 `server` 폴더와 병합합니다. 같은 이름의 파일은 덮어쓰고 기존 폴더는 삭제하지 마세요.
+2. Docker Desktop을 켜고 기존 프로젝트의 `START_ALL_QUICK.bat`을 실행합니다. `server/.env`의 `SPINSHOT_RECON_COMMAND=`는 그대로 비워 두면 내장 엔진이 실행됩니다. 임시 주소가 바뀌면 앱 설정에서 주소를 갱신합니다.
+3. 기존 Android v1.3.4에서 사진이 남아 있는 작업을 열고 **최종 3D 생성 요청**을 다시 누릅니다. 기본 기준은 40장입니다. 이전 결과와 촬영 원본은 유지됩니다.
+
+새로 생성하는 3D 초안과 최종 GLB에서 여러 사진에 공통으로 보이는 상품을 찾아 바닥과 주변 사물을 줄입니다. 회전 GIF도 새 모델을 사용합니다. 분리가 불확실하면 복원된 표면을 유지하고 결과 화면에 안내합니다. 투명하거나 반사되는 상품, 가는 부품, 바닥과 닿는 부분은 결과를 확인해 주세요.
+
+[서버 복원 및 저장 위치](server/reconstruction/README.md)
 
 ## 앱 사용법
 

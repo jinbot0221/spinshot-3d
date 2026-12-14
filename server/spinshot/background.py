@@ -1,4 +1,4 @@
-"""Isolate the foreground of listing images with the bundled U²-Net small model."""
+"""Shared foreground estimation for listing photos and multi-view reconstruction."""
 import logging
 from functools import lru_cache
 from pathlib import Path
@@ -22,11 +22,11 @@ def model_session():
     return ort.InferenceSession(str(MODEL), sess_options=options, providers=["CPUExecutionProvider"])
 
 
-def white_background(image: Image.Image) -> Image.Image:
+def foreground_mask(image: Image.Image) -> Image.Image | None:
     try:
         session = model_session()
         if session is None:
-            return image
+            return None
         import numpy as np
 
         rgb = np.asarray(image.resize(MODEL_SIZE, Image.Resampling.BILINEAR), dtype=np.float32)
@@ -40,16 +40,22 @@ def white_background(image: Image.Image) -> Image.Image:
         foreground = prediction.squeeze()
         low, high = float(foreground.min()), float(foreground.max())
         if not np.isfinite(foreground).all() or high < 0.25 or high - low < 0.15:
-            return image
+            return None
         foreground = (foreground - low) / (high - low)
         coverage = float((foreground >= 0.5).mean())
         if not 0.01 <= coverage <= 0.94:
-            return image
+            return None
         opacity = np.clip((foreground - 0.18) / 0.64, 0, 1)
-        mask = Image.fromarray(np.asarray(opacity * 255 + 0.5, dtype=np.uint8)).resize(
+        return Image.fromarray(np.asarray(opacity * 255 + 0.5, dtype=np.uint8)).resize(
             image.size, Image.Resampling.BILINEAR
         )
-        return Image.composite(image, Image.new("RGB", image.size, "white"), mask)
     except Exception as exc:
-        log.warning("White background unavailable for output JPG: %s", exc)
+        log.warning("Foreground mask unavailable: %s", exc)
+        return None
+
+
+def white_background(image: Image.Image) -> Image.Image:
+    mask = foreground_mask(image)
+    if mask is None:
         return image
+    return Image.composite(image, Image.new("RGB", image.size, "white"), mask)

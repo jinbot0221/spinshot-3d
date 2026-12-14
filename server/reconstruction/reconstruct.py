@@ -12,6 +12,8 @@ import numpy as np
 from PIL import Image, ImageOps
 import trimesh
 
+from spinshot.foreground import CameraFrame, camera_frames, isolate_surface
+
 
 def prepare_images(source: Path, target: Path, max_size: int) -> tuple[int, bool]:
     target.mkdir()
@@ -28,20 +30,7 @@ def prepare_images(source: Path, target: Path, max_size: int) -> tuple[int, bool
     return len(files), len(sizes) == 1
 
 
-def camera_frames(images_txt: Path) -> list[tuple[str, np.ndarray, np.ndarray]]:
-    # COLMAP stores alternating image-pose and 2D observation lines.
-    lines = [line for line in images_txt.read_text().splitlines() if not line.startswith("#")]
-    result = []
-    for line in lines[::2]:
-        _, qw, qx, qy, qz, tx, ty, tz, _, name = line.split(maxsplit=9)
-        rotation = trimesh.transformations.quaternion_matrix(
-            [float(qw), float(qx), float(qy), float(qz)]
-        )[:3, :3]
-        result.append((name, -rotation.T @ np.array([float(tx), float(ty), float(tz)]), -rotation[1]))
-    return sorted(result, key=lambda frame: frame[0])
-
-
-def export_model(mesh_file: Path, frames: list, output: Path) -> None:
+def export_model(mesh_file: Path, frames: list[CameraFrame], output: Path) -> None:
     scene = trimesh.load(mesh_file, force="scene", process=False)
     meshes = []
     for node in scene.graph.nodes_geometry:
@@ -55,11 +44,11 @@ def export_model(mesh_file: Path, frames: list, output: Path) -> None:
         raise RuntimeError("복원된 표면 메시가 없습니다.")
 
     center = scene.bounds.mean(axis=0)
-    up = np.sum([frame[2] for frame in frames], axis=0)
+    up = np.sum([frame.up for frame in frames], axis=0)
     if np.linalg.norm(up) < 1e-6:
-        up = frames[0][2]
+        up = frames[0].up
     up = up / np.linalg.norm(up)
-    front = frames[0][1] - center
+    front = frames[0].center - center
     front = front - np.dot(front, up) * up
     if np.linalg.norm(front) < 1e-6:
         front = np.cross(np.eye(3)[np.argmin(np.abs(up))], up)
@@ -123,7 +112,7 @@ def reconstruct(source: Path, output: Path, quality: str) -> None:
             raise RuntimeError("사진 사이의 공통 특징을 찾지 못했습니다. 상품을 고정하고 사진이 겹치도록 다시 촬영하세요.")
         run("카메라 자세 변환", "colmap", "model_converter", "--input_path", "sparse/0",
             "--output_path", "poses", "--output_type", "TXT")
-        frames = camera_frames(root / "poses/images.txt")
+        frames = camera_frames(root / "poses")
         if len(frames) < max(6, (total + 1) // 2):
             raise RuntimeError(f"각도가 충분히 연결되지 않았습니다 ({len(frames)}/{total}장).")
         run("사진 왜곡 보정", "colmap", "image_undistorter", "--image_path", "images",
@@ -137,7 +126,8 @@ def reconstruct(source: Path, output: Path, quality: str) -> None:
             "--geometric-iters", "1", "--tower-mode", "0", "--remove-dmaps", "1")
         run("입체 표면 생성", "ReconstructMesh", "-i", "points.mvs", "-o", "surface.mvs",
             "--max-threads", threads, "--target-face-num", "16000" if draft else "60000")
-        run("원본 사진 텍스처 입히기", "TextureMesh", "-i", "points.mvs", "-m", "surface.ply", "-o", "textured.mvs",
+        surface = isolate_surface(root / "surface.ply", frames, root / "images")
+        run("원본 사진 텍스처 입히기", "TextureMesh", "-i", "points.mvs", "-m", surface.name, "-o", "textured.mvs",
             "--max-threads", threads, "--export-type", "obj", "--max-texture-size", "2048",
             "--global-seam-leveling", "0", "--local-seam-leveling", "0",
             "--empty-color", "10526880")

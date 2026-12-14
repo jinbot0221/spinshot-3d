@@ -49,7 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_db(settings.data_dir)
         yield
 
-    app = FastAPI(title="LASTORE SpinShot 3D Private API", version="1.3.2", lifespan=lifespan,
+    app = FastAPI(title="LASTORE SpinShot 3D Private API", version="1.3.5", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
 
     def require_staff(authorization: str = Header(default="")):
